@@ -22,7 +22,18 @@ export const DEFAULT_LIMITS = {
   stepTimeoutSeconds: 900,
   runTimeoutSeconds: 3600,
 };
-export const OPTIONAL_LIMITS = ['maxBlockedRulings', 'maxEnvironmentRepairs', 'maxScopeWidenings'];
+export const OPTIONAL_LIMITS = ['maxBlockedRulings', 'maxEnvironmentRepairs', 'maxResultRepairs', 'maxScopeWidenings'];
+export const DEFAULT_RESULT_REPAIRS = 1;
+export function resultRepairLimit(limits) {
+  return own(limits, 'maxResultRepairs') ? limits.maxResultRepairs : DEFAULT_RESULT_REPAIRS;
+}
+const UNREADABLE = Symbol('unreadable role result');
+export function unreadableResult(text, truncated) {
+  return { [UNREADABLE]: true, text, truncated };
+}
+export function isUnreadableResult(value) {
+  return value !== null && typeof value === 'object' && value[UNREADABLE] === true;
+}
 export function blockedRulingLimit(limits) {
   return own(limits, 'maxBlockedRulings') ? limits.maxBlockedRulings : 0;
 }

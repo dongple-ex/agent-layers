@@ -546,6 +546,17 @@ The status of the run and the `last error` column of the step say why a run stop
   - A repair that answers `blocked`, a repair that is not a valid result, or no repairs left ends `plan` with exit code 3 and no run. The output names the failed commands and the last answer, for example a setting that needs an administrator or a setup command missing from the policy.
   - With 0, `plan` stops at the first failure without calling the AI CLI.
   - This repair was tested with fake CLI processes only.
+- `limits.maxResultRepairs` is optional and is 1 when it is not set. When the AI CLI of a Coder, Reviewer or Auditor ends with 0 but prints no role result that the program can read, the program sends that answer back and asks for the result only. This limit sets how many times it asks again for each role call. Each request runs the AI CLI once, so it counts toward `maxAgentCalls`.
+  - The request does not send the role text or the other fields of the first request. It sends only the result format, the role name, the step ID, the attempt number and the answer that could not be read.
+  - The answer is sent line by line, only its last 65536 characters, with any line that looks like a secret replaced.
+  - An empty answer, and an answer read as JSON that is not a valid result, are not asked for again. In these cases, and when the answer to the request cannot be read either, the run stops as `BLOCKED` (`invalid-result`) and does not resume.
+  - This limit is not used for answers of the Planner, `environment` or `arbiter`. An `arbiter` answer that cannot be read counts as a ruling that is not a valid result, as the `maxBlockedRulings` item says.
+  - A request that changes files stops the run as `FAILED` (`policy-violation`), and the violation record gives `result-repair-changed-files`. When a run whose request was cut off resumes, that check comes first.
+  - When `maxAgentCalls` or `runTimeoutSeconds` is reached before a request, the run stops as `BLOCKED` like before any other call. After adding to the limit, `resume` goes on with a new attempt of that step.
+  - The answer that could not be read is kept in `artifacts/result-unreadable-*.json`. The run record gets a `result.unreadable` event, and the `call.*` events of a request carry `resultRepair`.
+  - A policy without this limit gets 1, so a run made by an earlier version also asks again when this version resumes it.
+  - With 0, the run does not ask again and stops as `BLOCKED` (`invalid-result`) at the first answer.
+  - This request was tested with fake CLI processes only.
 
 ### The policy file
 

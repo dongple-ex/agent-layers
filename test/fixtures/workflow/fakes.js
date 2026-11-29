@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { unreadableResult } from '../../../src/workflow/schema.js';
 
 export const POLICY = JSON.parse(fs.readFileSync(new URL('./policy.json', import.meta.url), 'utf8'));
 export const PLAN = JSON.parse(fs.readFileSync(new URL('./plan.json', import.meta.url), 'utf8'));
@@ -37,6 +38,9 @@ export function fakeProvider(script = {}, { clock = null, secondsPerCall = 0 } =
       }
       if (Object.prototype.hasOwnProperty.call(next, 'raw')) {
         return next.raw;
+      }
+      if (Object.prototype.hasOwnProperty.call(next, 'unreadable')) {
+        return unreadableResult(next.unreadable, next.truncated === true);
       }
       return {
         schemaVersion: 1,
