@@ -882,7 +882,14 @@ async function resumeReviewFix(rt, pending) {
 
 function fixResultStored(rt, attempt) {
   const { events } = readRun(rt.handle.ctx, rt.handle.runId);
-  return events.some((e) => e.type === 'role.result' && e.data.stepId === REVIEW_FIX_TARGET && e.data.attempt === attempt && e.data.valid === true && e.data.status !== 'blocked');
+  return events.some((e) => (e.type === 'role.result' && e.data.stepId === REVIEW_FIX_TARGET && e.data.attempt === attempt && e.data.valid === true && e.data.status !== 'blocked')
+    || (e.type === 'blocked.ruled' && e.data.stepId === REVIEW_FIX_TARGET && e.data.attempt === attempt && e.data.ruling === 'proceed'));
+}
+
+function storedBlockedResult(rt, attempt) {
+  const { events } = readRun(rt.handle.ctx, rt.handle.runId);
+  const stored = events.find((e) => e.type === 'role.result' && e.data.stepId === REVIEW_FIX_TARGET && e.data.attempt === attempt && e.data.valid === true && e.data.status === 'blocked');
+  return stored ? readArtifact(rt.handle, stored.data.artifact).result : null;
 }
 
 async function fixLoop(rt, id, role, findings, owners, firstFeedback = { findings }) {
@@ -893,8 +900,9 @@ async function fixLoop(rt, id, role, findings, owners, firstFeedback = { finding
   for (;;) {
     let attempt = rt.handle.state.reviewFix.attempt;
     const stored = attempt !== null && fixResultStored(rt, attempt);
+    const blockedResult = attempt !== null && !stored ? storedBlockedResult(rt, attempt) : null;
     if (attempt !== null) {
-      commit(rt, 'review-fix.resumed', { stepId: id, attempt, ...(stored ? { resultStored: true } : {}) }, (n) => {
+      commit(rt, 'review-fix.resumed', { stepId: id, attempt, ...(stored || blockedResult ? { resultStored: true } : {}) }, (n) => {
         n.steps[id].status = 'RUNNING';
       });
     } else {
@@ -910,11 +918,11 @@ async function fixLoop(rt, id, role, findings, owners, firstFeedback = { finding
     if (!stored) {
       const instruction = findings.length > 0 ? `Apply the ${role} findings` : 'Fix the failing required checks';
       const req = { role: 'coder', stepId: REVIEW_FIX_TARGET, statusId: id, attempt, goal: rt.plan.goal, instruction, acceptance: rt.work.filter((s) => owners.includes(s.id)).flatMap((s) => s.acceptance), writePaths, feedback };
-      const call = await callRole(rt, req);
+      const call = blockedResult ? { result: blockedResult } : await callRole(rt, req);
       if (!call) {
         return false;
       }
-      const { issues } = recordResult(rt, req, call.result);
+      const issues = blockedResult ? [] : recordResult(rt, req, call.result).issues;
       if (issues.length > 0) {
         return stopStep(rt, id, 'BLOCKED', 'invalid-result', `invalid ${REVIEW_FIX_TARGET} result: ${issues.join('; ')}`);
       }
