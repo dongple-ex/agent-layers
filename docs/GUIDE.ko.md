@@ -552,7 +552,7 @@ agent-layers workflow report <run-id>
   - 빈 답변과, JSON으로 읽었지만 결과 형식이 틀린 답변은 다시 요청하지 않습니다. 이때와 다시 요청한 답변도 읽지 못했을 때는 `BLOCKED`(`invalid-result`)로 멈추며, 재개되지 않습니다.
   - Planner, `environment`, `arbiter`의 답변에는 이 값을 쓰지 않습니다. `arbiter`의 답변을 읽지 못하면 `maxBlockedRulings` 항목에 적은 대로 올바르지 않은 판정으로 처리합니다.
   - 다시 요청한 호출이 파일을 바꾸면 `FAILED`(`policy-violation`)로 멈추고, 위반 기록에 `result-repair-changed-files`가 남습니다. 다시 요청한 호출이 중단된 실행을 재개할 때도 파일이 바뀌었는지 먼저 검사합니다.
-  - 다시 요청하기 전에 `maxAgentCalls`나 `runTimeoutSeconds`에 닿으면 다른 호출처럼 `BLOCKED`로 멈춥니다. 더할 값을 정해 재개하면 그 단계의 새 시도부터 이어 갑니다.
+  - 다시 요청하기 전에 `maxAgentCalls`나 `runTimeoutSeconds`에 닿으면 다른 호출처럼 `BLOCKED`로 멈춥니다. 더할 값을 정해 재개하면 그 단계의 새 시도부터 이어 갑니다. 다만 Reviewer·Auditor의 지적이나 실패한 필수 검사를 고치는 `review-fix`는 새 시도를 시작하지 않고, 멈춘 시도를 같은 시도 번호로 처음부터 다시 합니다.
   - 읽지 못한 답변은 `artifacts/result-unreadable-*.json`에 남습니다. 실행 기록에는 `result.unreadable` 이벤트가 남고, 다시 요청한 호출의 `call.*` 이벤트에는 `resultRepair`가 붙습니다.
   - 정책에 이 값이 없으면 1이 적용되므로, 이전 버전으로 만든 실행을 이 버전으로 재개할 때도 다시 요청합니다.
   - 이 값이 0이면 다시 요청하지 않고 첫 답변에서 `BLOCKED`(`invalid-result`)로 멈춥니다.
