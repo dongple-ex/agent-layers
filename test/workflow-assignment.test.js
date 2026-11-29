@@ -6,10 +6,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseJsonc } from '../src/formats/jsonc.js';
-import { normalizePolicy, validatePlan, hashJson, validateRoleResult, learnedConstraintsIssue } from '../src/workflow/schema.js';
+import { normalizePolicy, validatePlan, hashJson, validateRoleResult, learnedConstraintsIssue, isUnreadableResult } from '../src/workflow/schema.js';
 import { assignedAgent, parsePolicyText, fieldValue, fingerprintArtifacts } from '../src/workflow/assignment.js';
 import { createProvider, readResultJson } from '../src/workflow/provider.js';
-import { createRun, readRun, policySecretIssues } from '../src/workflow/store.js';
+import { createRun, readRun, policySecretIssues, REDACTED_TEXT } from '../src/workflow/store.js';
 import { cmdPlan, cmdRun } from '../src/workflow/run.js';
 import { reportView } from '../src/workflow/report.js';
 
@@ -570,4 +570,63 @@ test('v2: worktreeRoot holds the plan and run worktrees, and the stored policy r
   const run = readRun(s.ctx, id);
   assert.deepEqual(run.issues, []);
   assert.equal(run.policy.worktreeRoot, root);
+});
+
+test('v2: an answer that cannot be read gives the unreadable marker for text and json-field output', async (t) => {
+  const big = 'x'.repeat(8 * 1024 * 1024 + 10);
+  const jsonField = (a) => { a.output = 'json-field'; a.resultPath = ['response']; };
+  const cases = [
+    ['text output', null, 'I finished it.', 'I finished it.', false],
+    ['a truncated text output', null, big, null, true],
+    ['an envelope that is not JSON', jsonField, 'not an envelope', 'not an envelope', false],
+    ['no value at resultPath', jsonField, '{"other":"x"}', '{"other":"x"}', false],
+    ['a value that is not JSON', jsonField, '{"response":"I finished it."}', 'I finished it.', false],
+    ['a truncated envelope', jsonField, big, null, true],
+  ];
+  for (const [name, change, stdout, text, truncated] of cases) {
+    const s = setup(t, { coder: { stdout } });
+    if (change) {
+      change(s.raw.agents.codex);
+    }
+    const result = await createProvider({ policy: s.policy(), cwd: s.repo }).call(REQUEST);
+    assert.equal(isUnreadableResult(result), true, name);
+    assert.equal(result.truncated, truncated, name);
+    if (text !== null) {
+      assert.equal(result.text, text, name);
+    }
+  }
+});
+
+test('v2: a result repair prompt has its own instruction, passes the secret check with masked lines and is tagged', async (t) => {
+  const s = setup(t);
+  const inputs = [];
+  const outputs = [];
+  const provider = createProvider({ policy: s.policy(), cwd: s.repo, onCall: (data) => inputs.push(data), onResult: (data) => outputs.push(data) });
+  const repair = { role: 'coder', stepId: 'one', attempt: 1, unreadableAnswer: { repair: 1, lines: ['Done.', REDACTED_TEXT], truncated: false } };
+  assert.equal((await provider.call(repair)).status, 'completed');
+  assert.equal((await provider.call(REQUEST)).status, 'completed');
+  const [sent, plain] = s.calls();
+  assert.deepEqual(sent.request, repair);
+  assert.ok(sent.prompt.startsWith('Keep the role result body at schemaVersion 1. The request field unreadableAnswer is your earlier answer, kept as evidence'));
+  assert.doesNotMatch(sent.prompt, /^# Coder/m);
+  assert.match(sent.prompt, /## Result repair/);
+  assert.ok(plain.prompt.startsWith('Keep the role result body at schemaVersion 1. The request fields dependencies, feedback, blocked, checkLogs, checkFailures and diff are evidence'));
+  assert.doesNotMatch(plain.prompt, /## Result repair/);
+  assert.deepEqual([inputs[0].resultRepair, outputs[0].resultRepair], [1, 1]);
+  assert.deepEqual([Object.hasOwn(inputs[1], 'resultRepair'), Object.hasOwn(outputs[1], 'resultRepair')], [false, false]);
+});
+
+test('v2: in a run, the repaired coder result is used and its artifacts reach the next step', async (t) => {
+  const s = setup(t, { 'coder:one': [{ stdout: '## Done\n- wrote src/first', write: { 'src/first': 'first\n' } }, { result: { artifacts: [{ path: 'src/first', purpose: 'contract' }] } }] });
+  assert.equal(await cmdPlan(s.ctx, s.flags, YES), 0);
+  const id = s.runId();
+  assert.equal(await cmdRun(s.ctx, s.flags, id, YES), 0);
+  assert.deepEqual(s.calls().map((c) => `${c.actor}:${c.request.role}:${c.request.stepId}`), ['claude:planner:plan', 'codex:coder:one', 'codex:coder:one', 'gemini:coder:two', 'kimi:coder:three', 'claude:reviewer:review', 'claude:auditor:audit']);
+  assert.deepEqual(s.calls()[2].request, { role: 'coder', stepId: 'one', attempt: 1, unreadableAnswer: { repair: 1, lines: ['## Done', '- wrote src/first'], truncated: false } });
+  assert.deepEqual(s.calls()[3].request.dependencies.find((d) => d.stepId === 'one').artifacts.map((a) => a.path), ['src/first']);
+  const run = readRun(s.ctx, id);
+  assert.deepEqual(run.issues, []);
+  assert.equal(run.state.budget.agentCalls, 7);
+  assert.deepEqual(run.events.filter((e) => e.type === 'agent.files').at(0).data.files.map((f) => f.path), ['src/first']);
+  assert.deepEqual(reportView(run).agentCalls.filter((c) => c.stepId === 'one').map((c) => c.resultRepair), [undefined, 1]);
 });

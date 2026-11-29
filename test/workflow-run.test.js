@@ -316,8 +316,14 @@ test('workflow run: the write scope is the union of the steps so far, and files 
 });
 
 test('workflow run: a CLI that exits 0 without a readable result leaves the run BLOCKED with invalid-result', (t) => {
-  for (const scenario of [{ 'coder:impl': { stdout: '' } }, { 'coder:impl': { stdout: 'I finished it.' } }, { 'coder:impl': { stdout: '{"a":1}' } }]) {
-    const s = setup(t, scenario);
+  const cases = [
+    [{ 'coder:impl': { stdout: '' } }, {}, 2],
+    [{ 'coder:impl': { stdout: 'I finished it.' } }, {}, 3],
+    [{ 'coder:impl': { stdout: '{"a":1}' } }, {}, 2],
+    [{ 'coder:impl': { stdout: 'I finished it.' } }, { limits: { maxResultRepairs: 0 } }, 2],
+  ];
+  for (const [scenario, policy, callCount] of cases) {
+    const s = setup(t, scenario, { policy });
     const runId = planned(s);
     const r = runCli(s, runId);
     assert.equal(r.code, 3, r.stderr);
@@ -327,11 +333,69 @@ test('workflow run: a CLI that exits 0 without a readable result leaves the run 
     const resumed = cli(s, ['resume', runId, '--path', s.repo, '--yes', '--json']);
     assert.equal(resumed.code, 3, resumed.stderr);
     assert.equal(JSON.parse(resumed.stdout).status, 'BLOCKED');
-    assert.equal(s.calls().length, 2);
+    assert.equal(s.calls().length, callCount);
   }
   const s = setup(t, { 'coder:impl': { stdout: 'I finished it.', stderr: 'log line' } });
   const rep = JSON.parse(runCli(s, planned(s)).stdout);
   assert.deepEqual(artifact(rep, 'call-unreadable-').stdout, ['I finished it.']);
+});
+
+test('workflow run: a coder that answers in a report format is asked once more with its answer, and the run goes on', (t) => {
+  const answer = '## Done\n- added src/new.txt\n';
+  const s = setup(t, { 'coder:impl:1': [{ stdout: answer, write: { 'src/new.txt': 'new\n' } }, {}] });
+  const runId = planned(s);
+  const r = runCli(s, runId);
+  assert.equal(r.code, 0, r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.status, 'SUCCEEDED');
+  assert.deepEqual(s.keys(), ['planner:plan:1', 'coder:impl:1', 'coder:impl:1', 'reviewer:review:1', 'auditor:audit:1']);
+  assert.deepEqual(s.calls()[2].request, { role: 'coder', stepId: 'impl', attempt: 1, unreadableAnswer: { repair: 1, lines: ['## Done', '- added src/new.txt', ''], truncated: false } });
+  assert.deepEqual(artifact(rep, 'call-unreadable-').stdout, ['## Done', '- added src/new.txt', '']);
+  assert.deepEqual(artifact(rep, 'result-unreadable-'), { role: 'coder', stepId: 'impl', attempt: 1, truncated: false, lines: ['## Done', '- added src/new.txt', ''] });
+  assert.equal(rep.budget.agentCalls.used, 5);
+  const status = cli(s, ['status', runId, '--json']);
+  assert.equal(status.code, 0, status.stderr);
+  assert.equal(JSON.parse(status.stdout).budget.agentCalls.used, 5);
+  assert.match(r.stderr, /coder impl, attempt 1, result repair 1/);
+  assert.equal(fs.readFileSync(path.join(rep.worktree, 'src', 'new.txt'), 'utf8'), 'new\n');
+});
+
+test('workflow run: a result repair call that changes files ends the run as FAILED, even when it then fails', (t) => {
+  const cases = [
+    ['a finished repair', { write: { 'src/x.txt': 'x\n' } }],
+    ['a failed repair', { write: { 'src/x.txt': 'x\n' }, exit: 1 }],
+  ];
+  for (const [name, repair] of cases) {
+    const s = setup(t, { 'coder:impl:1': [{ stdout: 'Done.' }, repair] });
+    const r = runCli(s, planned(s));
+    assert.equal(r.code, 1, `${name}: ${r.stderr}`);
+    const rep = JSON.parse(r.stdout);
+    assert.equal(rep.status, 'FAILED', name);
+    assert.equal(rep.stopReason, 'policy-violation', name);
+    assert.equal(s.calls().length, 3, name);
+    assert.deepEqual(artifact(rep, 'violations-').violations, [{ reason: 'result-repair-changed-files' }], name);
+    assert.match(rep.steps.find((step) => step.id === 'impl').lastError, /the coder call broke the policy: result-repair-changed-files/, name);
+  }
+});
+
+test('workflow resume: a result repair cut off without changes leads to a new attempt, and one that changed files ends as FAILED', async (t) => {
+  const clean = setup(t, { 'coder:impl:1': [{ stdout: 'Done.' }, { sleepMs: 60000 }] });
+  const cleanId = planned(clean);
+  endProcess(await killManager(clean, cleanId, 3));
+  assert.equal(await resume(clean, cleanId), 0);
+  assert.equal(state(clean, cleanId).status, 'SUCCEEDED');
+  assert.deepEqual(clean.keys(), ['planner:plan:1', 'coder:impl:1', 'coder:impl:1', 'coder:impl:2', 'reviewer:review:1', 'auditor:audit:1']);
+
+  const changed = setup(t, { 'coder:impl:1': [{ stdout: 'Done.' }, { write: { 'src/r.txt': 'x\n' }, sleepMs: 60000 }] });
+  const changedId = planned(changed);
+  endProcess(await killManager(changed, changedId, 3, 'src/r.txt'));
+  assert.equal(await resume(changed, changedId), 1);
+  const done = state(changed, changedId);
+  assert.equal(done.status, 'FAILED');
+  assert.equal(done.stopReason, 'policy-violation');
+  assert.equal(changed.calls().length, 3);
+  const rep = JSON.parse(cli(changed, ['report', changedId, '--json']).stdout);
+  assert.deepEqual(artifact(rep, 'violations-').violations.map((v) => [v.path, v.reason]), [[undefined, 'result-repair-changed-files']]);
 });
 
 test('workflow run: a failing CLI is retried, then BLOCKED, and resume continues in the same worktree', async (t) => {
@@ -1134,7 +1198,7 @@ test('workflow report: a stop that resume does not continue says what to do next
   const cases = [
     ['role-blocked', { 'coder:impl': { result: { status: 'blocked', needsInput: ['Which file name?'] } } }, {}, /result\.needsInput/],
     ['timeout', { 'coder:impl': { sleepMs: 60000 } }, { limits: { stepTimeoutSeconds: 1 } }, /limits\.stepTimeoutSeconds/],
-    ['invalid-result', { 'coder:impl': { stdout: 'I finished it.' } }, {}, /artifacts\/call-unreadable-\*/],
+    ['invalid-result', { 'coder:impl': { stdout: 'I finished it.' } }, {}, /artifacts\/call-unreadable-\* and artifacts\/result-unreadable-\*/],
     ['finding-out-of-scope', { 'auditor:audit': { result: { status: 'needs_changes', findings: [finding] } } }, {}, /allowedWritePaths/],
   ];
   for (const [reason, scenario, policy, hint] of cases) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseJsonc } from '../src/formats/jsonc.js';
-import { normalizePolicy, validatePlan, validateRoleResult, relativePathIssue, pathCovers, hashJson, blockedRulingLimit, scopeWideningLimit, DEFAULT_LIMITS } from '../src/workflow/schema.js';
+import { normalizePolicy, validatePlan, validateRoleResult, relativePathIssue, pathCovers, hashJson, blockedRulingLimit, scopeWideningLimit, resultRepairLimit, DEFAULT_LIMITS } from '../src/workflow/schema.js';
 
 function rawPolicy(extra = {}) {
   return {
@@ -154,6 +154,27 @@ test('workflow policy: maxBlockedRulings is stored only when the policy sets it,
   for (const bad of [-1, 1.5, '1']) {
     assert.deepEqual(wheres(normalizePolicy(rawPolicy({ limits: { maxBlockedRulings: bad } })).issues), ['limits.maxBlockedRulings'], String(bad));
   }
+});
+
+test('workflow policy: maxResultRepairs is stored only when the policy sets it, is 1 otherwise, and works in v2 and as an exception', () => {
+  const plain = policyOf({});
+  assert.equal(Object.hasOwn(plain.limits, 'maxResultRepairs'), false);
+  assert.equal(resultRepairLimit(plain.limits), 1);
+  for (const value of [0, 3]) {
+    const policy = policyOf({ limits: { maxResultRepairs: value } });
+    assert.deepEqual(policy.limits, { ...DEFAULT_LIMITS, maxResultRepairs: value });
+    assert.equal(resultRepairLimit(policy.limits), value);
+    assert.deepEqual(normalizePolicy(policy).policy, policy);
+  }
+  assert.equal(resultRepairLimit(policyOf({ exceptions: [{ id: 'rule', kind: 'replace-limit', limit: 'maxResultRepairs', value: 0 }] }).limits), 0);
+  for (const bad of [-1, 1.5, '1']) {
+    assert.deepEqual(wheres(normalizePolicy(rawPolicy({ limits: { maxResultRepairs: bad } })).issues), ['limits.maxResultRepairs'], String(bad));
+  }
+  const multi = parseJsonc(fs.readFileSync(new URL('../templates/workflow/policy.multi-agent.example.jsonc', import.meta.url), 'utf8'));
+  const v2 = normalizePolicy({ ...multi, limits: { ...multi.limits, maxResultRepairs: 0 } });
+  assert.deepEqual(v2.issues, []);
+  assert.equal(resultRepairLimit(v2.policy.limits), 0);
+  assert.equal(Object.hasOwn(normalizePolicy(multi).policy.limits, 'maxResultRepairs'), false);
 });
 
 test('workflow policy: the provider is a command with args, role args and environment variable names', () => {

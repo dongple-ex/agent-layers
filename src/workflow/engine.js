@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { validateRoleResult, learnedConstraintsIssue, addWritePathsIssue, normalizeRelativePath, pathCovers, blockedRulingLimit, scopeWideningLimit, baselineMatches, RESULT_STATUSES } from './schema.js';
+import { validateRoleResult, learnedConstraintsIssue, addWritePathsIssue, normalizeRelativePath, pathCovers, blockedRulingLimit, scopeWideningLimit, resultRepairLimit, isUnreadableResult, baselineMatches, RESULT_STATUSES } from './schema.js';
 import { downstreamOf, REVIEW_STEP_ID, AUDIT_STEP_ID } from './graph.js';
 import { assignedAgent } from './assignment.js';
 import {
@@ -24,6 +24,8 @@ const REQUIRED_CHECKS_ROLE = 'required-checks';
 const SEAL_STALE = 'stale';
 const VERIFIER_METHODS = ['run', 'setup', 'baseline', 'seal'];
 const MAX_RECORDED_CHANGES = 20;
+const RESULT_REPAIR_ROLES = ['coder', 'reviewer', 'auditor'];
+const MAX_ANSWER_CHARS = 64 * 1024;
 
 export function wasInterrupted(state) {
   return state.status === 'INTERRUPTED'
@@ -359,13 +361,29 @@ function succeedStep(rt, id) {
   });
 }
 
+function resultRepairRequest(rt, req, done, unreadable) {
+  const limit = resultRepairLimit(rt.limits);
+  if (!RESULT_REPAIR_ROLES.includes(req.role) || limit === 0) {
+    return null;
+  }
+  const lines = sanitizeEventData(unreadable.text.slice(-MAX_ANSWER_CHARS).split('\n'));
+  const truncated = unreadable.truncated || unreadable.text.length > MAX_ANSWER_CHARS;
+  const empty = unreadable.text.trim() === '';
+  const repair = !empty && done < limit ? done + 1 : null;
+  const artifact = writeArtifact(rt.handle, `result-unreadable-${rt.handle.state.lastSeq}`, { role: req.role, stepId: req.stepId, attempt: req.attempt, truncated, lines });
+  commit(rt, 'result.unreadable', { role: req.role, stepId: req.stepId, attempt: req.attempt, resultRepair: repair, ...(repair === null ? { skipped: empty ? 'empty' : 'limit' } : {}), artifact: artifact.name, sha256: artifact.sha256, lines: lines.length, truncated });
+  return repair === null ? null : { role: req.role, stepId: req.stepId, attempt: req.attempt, unreadableAnswer: { repair, lines, truncated } };
+}
+
 async function callRole(rt, req) {
-  for (let retry = 0; ; retry += 1) {
+  let call = req;
+  let retry = 0;
+  for (;;) {
     const limit = limitReached(rt);
     if (limit) {
-      return stopStep(rt, req.statusId, 'BLOCKED', limit, `${limit} reached before the ${req.role} call`);
+      return stopStep(rt, req.statusId, 'BLOCKED', limit, `${limit} reached before the ${req.role}${call === req ? '' : ' result repair'} call`);
     }
-    const tag = { role: req.role, stepId: req.stepId, attempt: req.attempt, retry, ...(rt.policy.schemaVersion === 2 ? { agentId: assignedAgent(rt.policy, req, rt.plan).agentId } : {}) };
+    const tag = { role: req.role, stepId: req.stepId, attempt: req.attempt, retry, ...(call === req ? {} : { resultRepair: call.unreadableAnswer.repair }), ...(rt.policy.schemaVersion === 2 ? { agentId: assignedAgent(rt.policy, req, rt.plan).agentId } : {}) };
     commit(rt, 'call.started', tag, (n) => {
       chargeAgentCall(n);
     });
@@ -373,7 +391,7 @@ async function callRole(rt, req) {
     rt.inflight = started;
     let result;
     try {
-      result = await rt.provider.call(structuredClone(req));
+      result = await rt.provider.call(structuredClone(call));
     } catch (err) {
       if (!err || (!err.transport && !err.timeout && !err.stop)) {
         throw err;
@@ -397,6 +415,7 @@ async function callRole(rt, req) {
         if (same || retry >= rt.limits.maxTransportRetries) {
           return stopStep(rt, req.statusId, 'BLOCKED', 'transport', `transport error ${code}`);
         }
+        retry += 1;
         continue;
       }
       commit(rt, 'call.failed', { ...tag, kind: 'timeout' }, (n) => {
@@ -416,7 +435,14 @@ async function callRole(rt, req) {
     if (overrun(rt, req.statusId, `the ${req.role} call`)) {
       return false;
     }
-    return { result };
+    if (!isUnreadableResult(result)) {
+      return { result };
+    }
+    call = resultRepairRequest(rt, req, call === req ? 0 : call.unreadableAnswer.repair, result);
+    if (!call) {
+      return { result: undefined };
+    }
+    retry = 0;
   }
 }
 

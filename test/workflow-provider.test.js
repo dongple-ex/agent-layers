@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseJsonc } from '../src/formats/jsonc.js';
 import { buildPrompt, commandVersion, createProvider, providerProblem, readResultJson } from '../src/workflow/provider.js';
 import { TREE_KILL_SUPPORTED } from '../src/workflow/process.js';
-import { normalizePolicy } from '../src/workflow/schema.js';
+import { isUnreadableResult, normalizePolicy } from '../src/workflow/schema.js';
 import { policySecretIssues } from '../src/workflow/store.js';
 
 const FAKE_AI = fileURLToPath(new URL('./fixtures/workflow/fake-ai.mjs', import.meta.url));
@@ -71,6 +71,20 @@ test('workflow provider: the prompt holds the role text, the result format and t
   assert.doesNotMatch(planner, /## Final message/);
 });
 
+test('workflow provider: a result repair prompt holds the result format, the request and the repair text, without the role text', () => {
+  const template = (name) => fs.readFileSync(new URL(`../templates/workflow/${name}`, import.meta.url), 'utf8');
+  const block = (request) => `## Request\n\n\`\`\`json\n${JSON.stringify(request, null, 2)}\n\`\`\`\n`;
+  const repair = { role: 'coder', stepId: 'impl', attempt: 1, unreadableAnswer: { repair: 1, lines: ['## Done', '- changed src/a.js'], truncated: false } };
+  for (const role of ['coder', 'reviewer', 'auditor']) {
+    const request = { ...repair, role };
+    assert.equal(buildPrompt(request), [template('result-format.md'), block(request), template('result-repair.md')].join('\n'), role);
+    assert.equal(buildPrompt(request, 2), [template('result-format-v2.md'), block(request), template('result-repair.md')].join('\n'), role);
+    assert.doesNotMatch(buildPrompt(request), /^# /m, role);
+  }
+  assert.doesNotMatch(template('result-repair.md'), /```/);
+  assert.equal(buildPrompt(REQUEST), [template('roles/coder.md'), template('result-format.md'), block(REQUEST)].join('\n'));
+});
+
 test('workflow provider: a call sends the prompt on stdin, runs in the given folder and reads stdout', async (t) => {
   for (const args of [[], ['--fenced']]) {
     const s = setup(t, {}, { args });
@@ -117,12 +131,16 @@ test('workflow provider: a non-zero exit is a transport error with the exit code
   assert.deepEqual(seen, [['failed', 'impl', 'network down']]);
 });
 
-test('workflow provider: exit 0 without a readable result returns undefined after a diagnostic', async (t) => {
-  const s = setup(t, { coder: { stdout: '' } });
-  const seen = [];
-  const provider = createProvider({ policy: s.policy, cwd: s.dir, onDiagnostic: (kind) => seen.push(kind) });
-  assert.equal(await provider.call(REQUEST), undefined);
-  assert.deepEqual(seen, ['unreadable']);
+test('workflow provider: exit 0 without a readable result returns an unreadable marker with the output after a diagnostic', async (t) => {
+  for (const stdout of ['', 'I finished it.\n']) {
+    const s = setup(t, { coder: { stdout } });
+    const seen = [];
+    const provider = createProvider({ policy: s.policy, cwd: s.dir, onDiagnostic: (kind) => seen.push(kind) });
+    const result = await provider.call(REQUEST);
+    assert.equal(isUnreadableResult(result), true, JSON.stringify(stdout));
+    assert.deepEqual({ text: result.text, truncated: result.truncated }, { text: stdout, truncated: false });
+    assert.deepEqual(seen, ['unreadable']);
+  }
 });
 
 test('workflow provider: a call past stepTimeoutSeconds is a timeout error', async (t) => {

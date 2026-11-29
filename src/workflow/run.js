@@ -8,7 +8,7 @@ import { runWorkflow, wasInterrupted } from './engine.js';
 import { findLeftovers, TREE_KILL_METHOD, TREE_KILL_SUPPORTED } from './process.js';
 import { commandVersion, createProvider, providerProblem } from './provider.js';
 import { formatReport, reportView } from './report.js';
-import { baselineMatches, blockedRulingLimit, environmentRepairLimit, hashJson, normalizePolicy, scopeWideningLimit, validatePlan, validateRoleResult } from './schema.js';
+import { baselineMatches, blockedRulingLimit, environmentRepairLimit, hashJson, isUnreadableResult, normalizePolicy, scopeWideningLimit, validatePlan, validateRoleResult } from './schema.js';
 import { acquireRun, addedWritePaths, cancelRequested, commitRun, createRun, extendBudget, extendedBudget, policySecretIssues, findSecretAssignment, readArtifact, readRun, readRunOwner, releaseRun, remainingBudget, requestCancel, sanitizeEventData, writeArtifact } from './store.js';
 import { checkCommandProblem, childEnv, CONFIG_FOLDER_ENV, runChecks, runSetup } from './verify.js';
 import { checkChanges, compareFingerprints, createWorktree, describeWorktree, inspectRepository, pathLengthFacts, removeWorktree, restoreWorktree, resultPatch, sourceFingerprint, worktreePath } from './workspace.js';
@@ -188,7 +188,8 @@ async function callWithRetries(provider, request, limits, count) {
     }
     count.calls += 1;
     try {
-      return await provider.call(request);
+      const result = await provider.call(request);
+      return isUnreadableResult(result) ? undefined : result;
     } catch (err) {
       if (!err.transport || retry >= limits.maxTransportRetries) {
         throw err;
@@ -624,7 +625,7 @@ function unsettledProcesses(events) {
 
 function readOnlyCallChanged(events, worktree) {
   const from = events.findLastIndex((e) => e.type === 'call.started');
-  if (from < 0 || !READ_ONLY_ROLES.includes(events[from].data.role)) {
+  if (from < 0 || (!READ_ONLY_ROLES.includes(events[from].data.role) && events[from].data.resultRepair === undefined)) {
     return false;
   }
   const after = events.slice(from + 1);
@@ -653,7 +654,7 @@ function inspectInterruption(handle, run, worktree, checkProcesses) {
   const lastStep = [...run.state.order].reverse().find((id) => run.state.steps[id].attempts > 0);
   const { changed, violations } = scopeCheck(worktree, run, writePathsUpTo(run, lastStep));
   const inScope = run.state.preflightDone ? violations : [];
-  const broken = readOnlyCallChanged(run.events, worktree) ? [...inScope, { reason: 'read-only-role-changed-files' }] : inScope;
+  const broken = readOnlyCallChanged(run.events, worktree) ? [...inScope, { reason: lastCall.data.resultRepair === undefined ? 'read-only-role-changed-files' : 'result-repair-changed-files' }] : inScope;
   if (broken.length > 0) {
     const { message, stop } = violationError(handle, req, broken);
     return { passed: false, ...stop, message };
@@ -706,14 +707,7 @@ function guardedProvider({ provider, worktree, run, handle, logs, flags }) {
     return result;
   }
 
-  async function callCoder(req) {
-    const checkLogs = req.feedback && req.feedback.failures ? [...logs.values()] : [];
-    const soFar = req.feedback || run.policy.schemaVersion === 2 ? diffFields(resultPatch(worktree.path, worktree.baseCommit)) : {};
-    const result = await provider.call({ ...req, ...shared, checks, checkLogs, ...soFar });
-    const { violations } = scopeCheck(worktree, run, writePathsUpTo(run, req.stepId, handle.state));
-    if (violations.length > 0) {
-      throw violationError(handle, req, violations);
-    }
+  function recordAgentFiles(req, result) {
     if (run.policy.schemaVersion === 2 && Array.isArray(result?.artifacts)) {
       const current = readRun(handle.ctx, handle.runId);
       const previous = current.events.filter((e) => e.type === 'agent.files').at(-1)?.data.files || [];
@@ -723,11 +717,50 @@ function guardedProvider({ provider, worktree, run, handle, logs, flags }) {
       }
       commitRun(handle, 'agent.files', { stepId: req.stepId, attempt: req.attempt, files: fingerprintArtifacts([...all.values()], worktree.path, { allowMissing: true }) });
     }
+  }
+
+  async function callCoder(req) {
+    const checkLogs = req.feedback && req.feedback.failures ? [...logs.values()] : [];
+    const soFar = req.feedback || run.policy.schemaVersion === 2 ? diffFields(resultPatch(worktree.path, worktree.baseCommit)) : {};
+    const result = await provider.call({ ...req, ...shared, checks, checkLogs, ...soFar });
+    const { violations } = scopeCheck(worktree, run, writePathsUpTo(run, req.stepId, handle.state));
+    if (violations.length > 0) {
+      throw violationError(handle, req, violations);
+    }
+    recordAgentFiles(req, result);
+    return result;
+  }
+
+  async function callRepair(req) {
+    const before = sha256(resultPatch(worktree.path, worktree.baseCommit));
+    const stopIfChanged = () => {
+      if (sha256(resultPatch(worktree.path, worktree.baseCommit)) !== before) {
+        throw violationError(handle, req, [{ reason: 'result-repair-changed-files' }]);
+      }
+    };
+    commitRun(handle, 'call.baseline', { role: req.role, stepId: req.stepId, attempt: req.attempt, resultRepair: req.unreadableAnswer.repair, patchSha256: before });
+    let result;
+    try {
+      result = await provider.call(req);
+    } catch (err) {
+      if (err.transport) {
+        stopIfChanged();
+      }
+      throw err;
+    }
+    stopIfChanged();
+    if (req.role === 'coder') {
+      recordAgentFiles(req, result);
+    }
     return result;
   }
 
   return {
     call({ statusId, ...req }) {
+      if (Object.hasOwn(req, 'unreadableAnswer')) {
+        progress(flags, `${req.role} ${req.stepId}, attempt ${req.attempt}, result repair ${req.unreadableAnswer.repair}`);
+        return callRepair(req);
+      }
       if (run.policy.schemaVersion === 2) {
         const current = readRun(handle.ctx, handle.runId);
         const handoff = buildHandoff(current, req, worktree.path, hashJson);

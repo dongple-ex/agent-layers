@@ -424,6 +424,7 @@ test('workflow engine: invalid results, role timeouts and blocked roles stop the
     if (reason !== 'timeout') {
       assert.ok(fs.existsSync(path.join(run.dir, 'artifacts', '00-impl-1.json')));
     }
+    assert.deepEqual(events(run).filter((e) => e.type === 'result.unreadable'), [], reason);
     releaseRun(handle);
   }
 });
@@ -1765,4 +1766,221 @@ test('workflow engine: after a scope change, an interrupted coder resumes with t
   assert.deepEqual(later.calls[0].feedback, { failures: [{ id: 'unit', ...UNIT_FAILS }], interrupted: true, changedFiles: ['test/a.test.js'] });
   assert.deepEqual(readRun(ctx, run.runId).issues, []);
   releaseRun(again);
+});
+
+const REPORT_ANSWER = '## Done\n- changed src/a.js\n- unit passed';
+
+function unreadableEvents(run) {
+  return events(run).filter((e) => e.type === 'result.unreadable').map((e) => e.data);
+}
+
+function artifactOf(run, name) {
+  return JSON.parse(fs.readFileSync(path.join(run.dir, 'artifacts', name), 'utf8'));
+}
+
+test('workflow engine: an unreadable coder answer is asked for once more with only the answer, and the run goes on', async (t) => {
+  const { run, handle } = setup(t);
+  const provider = fakeProvider({ 'coder:impl': [{ unreadable: REPORT_ANSWER }, {}] });
+  const state = await runWorkflow(handle, { provider, verifier: fakeVerifier() });
+  assert.equal(state.status, 'SUCCEEDED');
+  assert.deepEqual(callKeys(provider), ['coder:impl:1', 'coder:impl:1', 'coder:tests:1', 'reviewer:review:1', 'auditor:audit:1']);
+  assert.equal(state.budget.agentCalls, 6);
+  assert.deepEqual(provider.calls[1], { role: 'coder', stepId: 'impl', attempt: 1, unreadableAnswer: { repair: 1, lines: REPORT_ANSWER.split('\n'), truncated: false } });
+  const started = events(run).filter((e) => e.type === 'call.started' && e.data.stepId === 'impl').map((e) => e.data);
+  assert.deepEqual(started, [{ role: 'coder', stepId: 'impl', attempt: 1, retry: 0 }, { role: 'coder', stepId: 'impl', attempt: 1, retry: 0, resultRepair: 1 }]);
+  const unreadable = unreadableEvents(run);
+  assert.equal(unreadable.length, 1);
+  assert.match(unreadable[0].artifact, /^result-unreadable-\d+\.json$/);
+  assert.deepEqual({ ...unreadable[0], artifact: null, sha256: null }, { role: 'coder', stepId: 'impl', attempt: 1, resultRepair: 1, artifact: null, sha256: null, lines: 3, truncated: false });
+  assert.deepEqual(artifactOf(run, unreadable[0].artifact), { role: 'coder', stepId: 'impl', attempt: 1, truncated: false, lines: REPORT_ANSWER.split('\n') });
+  assert.deepEqual(events(run).filter((e) => e.type === 'role.result' && e.data.stepId === 'impl').map((e) => [e.data.valid, e.data.artifact]), [[true, '00-impl-1.json']]);
+  assert.doesNotMatch(fs.readFileSync(path.join(run.dir, 'events.jsonl'), 'utf8'), /changed src\/a\.js/);
+  assert.doesNotMatch(fs.readFileSync(path.join(run.dir, 'state.json'), 'utf8'), /changed src\/a\.js/);
+  releaseRun(handle);
+});
+
+test('workflow engine: a repair sends the last 65536 characters of the answer, marks a cut answer and masks secret-looking lines', async (t) => {
+  const cases = [
+    ['a long answer', { unreadable: `${'a'.repeat(10)}\n${'b'.repeat(70000)}` }, ['b'.repeat(65536)], true],
+    ['a truncated output', { unreadable: 'the end of a long answer', truncated: true }, ['the end of a long answer'], true],
+    ['a secret-looking line', { unreadable: 'Done.\napi_key=fixture-secret-value\nAll good.' }, ['Done.', '[redacted: text contained a secret-looking assignment]', 'All good.'], false],
+  ];
+  for (const [name, answer, lines, truncated] of cases) {
+    const { run, handle } = setup(t);
+    const provider = fakeProvider({ 'coder:impl': [answer, {}] });
+    assert.equal((await runWorkflow(handle, { provider, verifier: fakeVerifier() })).status, 'SUCCEEDED', name);
+    assert.deepEqual(provider.calls[1].unreadableAnswer, { repair: 1, lines, truncated }, name);
+    const [unreadable] = unreadableEvents(run);
+    assert.deepEqual([unreadable.lines, unreadable.truncated], [lines.length, truncated], name);
+    assert.deepEqual(artifactOf(run, unreadable.artifact).lines, lines, name);
+    assert.doesNotMatch(fs.readFileSync(path.join(run.dir, 'artifacts', unreadable.artifact), 'utf8'), /fixture-secret-value/, name);
+    releaseRun(handle);
+  }
+});
+
+test('workflow engine: an answer that stays unreadable after the repair stops the run with invalid-result', async (t) => {
+  const { run, handle } = setup(t);
+  const provider = fakeProvider({ 'coder:impl': [{ unreadable: REPORT_ANSWER }, { unreadable: 'Still a report.' }] });
+  const state = await runWorkflow(handle, { provider, verifier: fakeVerifier() });
+  assert.equal(state.status, 'BLOCKED');
+  assert.equal(state.stopReason, 'invalid-result');
+  assert.deepEqual(callKeys(provider), ['coder:impl:1', 'coder:impl:1']);
+  assert.equal(state.budget.agentCalls, 3);
+  assert.deepEqual(unreadableEvents(run).map(({ resultRepair, skipped, lines }) => [resultRepair, skipped, lines]), [[1, undefined, 3], [null, 'limit', 1]]);
+  const results = events(run).filter((e) => e.type === 'role.result');
+  assert.deepEqual(results.map((e) => [e.data.valid, e.data.artifact]), [[false, '00-impl-1.json']]);
+  assert.equal(artifactOf(run, '00-impl-1.json').result, null);
+  releaseRun(handle);
+});
+
+test('workflow engine: with maxResultRepairs 0 an unreadable answer stops the run as before, with the same records', async (t) => {
+  const off = withLimits({ maxResultRepairs: 0 });
+  const now = setup(t, { policy: off });
+  const provider = fakeProvider({ 'coder:impl': [{ unreadable: REPORT_ANSWER }, {}] });
+  const state = await runWorkflow(now.handle, { provider, verifier: fakeVerifier() });
+  assert.equal(state.stopReason, 'invalid-result');
+  assert.equal(provider.calls.length, 1);
+  assert.deepEqual(unreadableEvents(now.run), []);
+  assert.deepEqual(fs.readdirSync(path.join(now.run.dir, 'artifacts')), ['00-impl-1.json']);
+  assert.equal(artifactOf(now.run, '00-impl-1.json').result, null);
+  const before = setup(t, { policy: off });
+  await runWorkflow(before.handle, { provider: fakeProvider({ 'coder:impl': [{ raw: undefined }] }), verifier: fakeVerifier() });
+  const shape = (run) => events(run).map((e) => [e.type, ['call.started', 'call.finished', 'role.result'].includes(e.type) ? e.data : null]);
+  assert.deepEqual(shape(now.run), shape(before.run));
+  releaseRun(now.handle);
+  releaseRun(before.handle);
+});
+
+test('workflow engine: an empty answer is not asked for again, and the record says why', async (t) => {
+  for (const answer of ['', ' \n\t ']) {
+    const { run, handle } = setup(t);
+    const provider = fakeProvider({ 'coder:impl': [{ unreadable: answer }, {}] });
+    const state = await runWorkflow(handle, { provider, verifier: fakeVerifier() });
+    assert.equal(state.stopReason, 'invalid-result', JSON.stringify(answer));
+    assert.equal(provider.calls.length, 1);
+    assert.equal(state.budget.agentCalls, 2);
+    assert.deepEqual(unreadableEvents(run).map(({ resultRepair, skipped }) => [resultRepair, skipped]), [[null, 'empty']]);
+    assert.equal(artifactOf(run, '00-impl-1.json').result, null);
+    releaseRun(handle);
+  }
+});
+
+test('workflow engine: a repair with no agent call left stops at maxAgentCalls, and more calls start a new attempt', async (t) => {
+  const { ctx, run, handle } = setup(t, { policy: withLimits({ maxSteps: 2, maxAgentCalls: 5 }) });
+  const first = fakeProvider({ 'coder:tests': [{ unreadable: REPORT_ANSWER }] });
+  const s1 = await runWorkflow(handle, { provider: first, verifier: fakeVerifier({ unit: [{ exitCode: 1, failedTests: ['a'] }, { exitCode: 1, failedTests: ['b'] }] }) });
+  assert.deepEqual(callKeys(first), ['coder:impl:1', 'coder:impl:2', 'coder:impl:3', 'coder:tests:1']);
+  assert.equal(s1.status, 'BLOCKED');
+  assert.equal(s1.stopReason, 'maxAgentCalls');
+  assert.equal(s1.steps.tests.reason, 'maxAgentCalls');
+  assert.equal(s1.steps.tests.lastError, 'maxAgentCalls reached before the coder result repair call');
+  assert.equal(s1.budget.agentCalls, 5);
+  assert.deepEqual(unreadableEvents(run).map((e) => e.resultRepair), [1]);
+  assert.equal(events(run).some((e) => e.type === 'role.result' && e.data.stepId === 'tests'), false);
+  releaseRun(handle);
+
+  const h2 = acquireRun(ctx, run.runId);
+  approve(h2, { agentCalls: 10 });
+  const second = fakeProvider();
+  const s2 = await runWorkflow(h2, { provider: second, verifier: fakeVerifier(), resume: true });
+  assert.equal(s2.status, 'SUCCEEDED');
+  assert.deepEqual(callKeys(second), ['coder:tests:2', 'reviewer:review:1', 'auditor:audit:1']);
+  assert.deepEqual(readRun(ctx, run.runId).issues, []);
+  releaseRun(h2);
+});
+
+test('workflow engine: a repaired review-fix result counts as stored, so an interrupted recheck does not call the coder again', async (t) => {
+  const { ctx, run, handle } = setup(t);
+  const finding = { code: 'F1', severity: 'high', path: 'src/a.js', evidence: 'wrong' };
+  const provider = fakeProvider({ 'reviewer:review': [{ status: 'needs_changes', findings: [finding] }], 'coder:review-fix': [{ unreadable: 'Fixed src/a.js.' }, {}] });
+  const inner = fakeVerifier();
+  let runs = 0;
+  const verifier = {
+    ...inner,
+    async run(req) {
+      runs += 1;
+      if (runs === 4) {
+        throw new Error('the manager stopped during the review-fix checks');
+      }
+      return inner.run(req);
+    },
+  };
+  await assert.rejects(runWorkflow(handle, { provider, verifier }), /stopped during the review-fix checks/);
+  assert.deepEqual(callKeys(provider), ['coder:impl:1', 'coder:tests:1', 'reviewer:review:1', 'coder:review-fix:1', 'coder:review-fix:1']);
+  assert.equal(provider.calls[4].unreadableAnswer.repair, 1);
+  assert.deepEqual(events(run).filter((e) => e.type === 'role.result' && e.data.stepId === 'review-fix').map((e) => [e.data.valid, e.data.status]), [[true, 'completed']]);
+  releaseRun(handle);
+
+  const again = acquireRun(ctx, run.runId);
+  const resumed = fakeProvider();
+  const state = await runWorkflow(again, { provider: resumed, verifier: fakeVerifier(), resume: true, recovery: PASSED });
+  assert.equal(state.status, 'SUCCEEDED');
+  assert.deepEqual(callKeys(resumed), ['reviewer:review:2', 'auditor:audit:1']);
+  assert.deepEqual(fs.readdirSync(path.join(run.dir, 'artifacts')).filter((f) => f.includes('review-fix')), ['02-review-fix-1.json']);
+  releaseRun(again);
+});
+
+test('workflow engine: a repaired reviewer verdict is used like a first answer and its findings reach review-fix', async (t) => {
+  const { run, handle } = setup(t);
+  const finding = { code: 'F1', severity: 'high', path: 'src/a.js', evidence: 'empty input is accepted' };
+  const provider = fakeProvider({ 'reviewer:review': [{ unreadable: '## Review\n- src/a.js accepts empty input' }, { status: 'needs_changes', findings: [finding] }] });
+  const state = await runWorkflow(handle, { provider, verifier: fakeVerifier() });
+  assert.equal(state.status, 'SUCCEEDED');
+  assert.deepEqual(callKeys(provider), ['coder:impl:1', 'coder:tests:1', 'reviewer:review:1', 'reviewer:review:1', 'coder:review-fix:1', 'reviewer:review:2', 'auditor:audit:1']);
+  assert.deepEqual(provider.calls[3], { role: 'reviewer', stepId: 'review', attempt: 1, unreadableAnswer: { repair: 1, lines: ['## Review', '- src/a.js accepts empty input'], truncated: false } });
+  assert.deepEqual(provider.calls[4].feedback, { findings: [finding] });
+  assert.deepEqual(events(run).filter((e) => e.type === 'role.result' && e.data.role === 'reviewer').map((e) => e.data.status), ['needs_changes', 'completed']);
+  releaseRun(handle);
+});
+
+test('workflow engine: an unreadable arbiter answer is not asked for again and upholds the block as before', async (t) => {
+  const { run, handle } = setup(t, { policy: withLimits({ maxBlockedRulings: 1 }) });
+  const provider = fakeProvider({ 'coder:impl': [{ status: 'blocked', needsInput: ['which file?'] }], 'arbiter:impl': [{ unreadable: 'I think the coder may go on.' }, { status: 'completed' }] });
+  const state = await runWorkflow(handle, { provider, verifier: fakeVerifier() });
+  assert.equal(state.stopReason, 'role-blocked');
+  assert.match(state.steps.impl.lastError, /^the coder needs input \(1 items\); the arbiter result was not valid; see artifacts\/ruling-\d+\.json$/);
+  assert.deepEqual(callKeys(provider), ['coder:impl:1', 'arbiter:impl:1']);
+  assert.deepEqual(unreadableEvents(run), []);
+  const { data } = events(run).find((e) => e.type === 'blocked.ruled');
+  assert.equal(artifactOf(run, data.artifact).result, null);
+  releaseRun(handle);
+});
+
+test('workflow engine: a repair call retries transport errors from 0, and stops on a timeout or a policy stop like any call', async (t) => {
+  const { ctx, run, handle } = setup(t);
+  const errors = ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].map((code) => ({ transport: code }));
+  const s1 = await runWorkflow(handle, { provider: fakeProvider({ 'coder:impl': [{ unreadable: REPORT_ANSWER }, ...errors] }), verifier: fakeVerifier() });
+  assert.equal(s1.status, 'BLOCKED');
+  assert.equal(s1.steps.impl.reason, 'transport');
+  assert.deepEqual(events(run).filter((e) => e.type === 'call.started').map((e) => [e.data.retry, e.data.resultRepair]), [[0, undefined], [0, 1], [1, 1], [2, 1]]);
+  assert.equal(s1.budget.agentCalls, 5);
+  releaseRun(handle);
+  const h2 = acquireRun(ctx, run.runId);
+  const later = fakeProvider();
+  const s2 = await runWorkflow(h2, { provider: later, verifier: fakeVerifier(), resume: true });
+  assert.equal(s2.status, 'SUCCEEDED');
+  assert.equal(callKeys(later)[0], 'coder:impl:2');
+  releaseRun(h2);
+
+  const slow = setup(t);
+  const s3 = await runWorkflow(slow.handle, { provider: fakeProvider({ 'coder:impl': [{ unreadable: REPORT_ANSWER }, { timeout: true }] }), verifier: fakeVerifier() });
+  assert.equal(s3.status, 'BLOCKED');
+  assert.equal(s3.steps.impl.reason, 'timeout');
+  releaseRun(slow.handle);
+
+  const stopped = setup(t);
+  const inner = fakeProvider({ 'coder:impl': [{ unreadable: REPORT_ANSWER }] });
+  const guarded = {
+    async call(req) {
+      if (req.unreadableAnswer) {
+        throw Object.assign(new Error('the coder call broke the policy: result-repair-changed-files'), { stop: { status: 'FAILED', reason: 'policy-violation' } });
+      }
+      return inner.call(req);
+    },
+  };
+  const s4 = await runWorkflow(stopped.handle, { provider: guarded, verifier: fakeVerifier() });
+  assert.equal(s4.status, 'FAILED');
+  assert.equal(s4.stopReason, 'policy-violation');
+  assert.match(s4.steps.impl.lastError, /result-repair-changed-files/);
+  releaseRun(stopped.handle);
 });
