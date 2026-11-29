@@ -668,6 +668,89 @@ test('workflow engine: a review-fix stopped by transport errors resumes the same
   releaseRun(h2);
 });
 
+test('workflow engine: a review-fix stopped in its blocked ruling resumes with the stored answer and asks only the arbiter again', async (t) => {
+  const finding = { code: 'bug', severity: 'high', path: 'src/a.js', evidence: 'wrong branch' };
+  const extra = { code: 'narrow', severity: 'low', path: 'src/a.js', evidence: 'change only the branch' };
+  async function stoppedInRuling() {
+    const { ctx, run, handle } = setup(t, { policy: withLimits({ maxBlockedRulings: 1 }) });
+    const provider = fakeProvider({
+      'reviewer:review': [{ status: 'needs_changes', findings: [finding] }],
+      'coder:review-fix': [{ status: 'blocked', needsInput: ['may I rewrite the tests?'] }],
+      'arbiter:review-fix': Array.from({ length: 3 }, () => ({ transport: 'exit-1' })),
+    });
+    const state = await runWorkflow(handle, { provider, verifier: fakeVerifier() });
+    assert.equal(state.status, 'BLOCKED');
+    assert.equal(state.steps.review.reason, 'transport');
+    assert.deepEqual(state.reviewFix, { stepId: 'review', role: 'reviewer', artifact: '02-review-1.json', attempt: 1 });
+    releaseRun(handle);
+    return { run, handle: acquireRun(ctx, run.runId), ruling: provider.calls.at(-1) };
+  }
+  const fixArtifacts = (run) => fs.readdirSync(path.join(run.dir, 'artifacts')).filter((f) => f.includes('review-fix'));
+
+  const done = await stoppedInRuling();
+  const proceed = fakeProvider({ 'arbiter:review-fix': [{ status: 'completed' }] });
+  const s1 = await runWorkflow(done.handle, { provider: proceed, verifier: fakeVerifier(), resume: true });
+  assert.equal(s1.status, 'SUCCEEDED');
+  assert.deepEqual(callKeys(proceed), ['arbiter:review-fix:1', 'reviewer:review:2', 'auditor:audit:1']);
+  assert.deepEqual(proceed.calls[0], done.ruling);
+  assert.deepEqual(events(done.run).filter((e) => e.type === 'review-fix.resumed').map((e) => e.data), [{ stepId: 'review', attempt: 1, resultStored: true }]);
+  assert.deepEqual(events(done.run).filter((e) => e.type === 'blocked.ruled').map((e) => e.data.ruling), ['proceed']);
+  assert.deepEqual(fixArtifacts(done.run), ['02-review-fix-1.json']);
+  assert.equal(s1.budget.repairAttempts['review-fix'], 1);
+  assert.equal(s1.reviewFix, undefined);
+  releaseRun(done.handle);
+
+  const again = await stoppedInRuling();
+  const retry = fakeProvider({ 'arbiter:review-fix': [{ status: 'needs_changes', findings: [extra] }] });
+  const s2 = await runWorkflow(again.handle, { provider: retry, verifier: fakeVerifier(), resume: true });
+  assert.equal(s2.status, 'SUCCEEDED');
+  assert.deepEqual(callKeys(retry), ['arbiter:review-fix:1', 'coder:review-fix:2', 'reviewer:review:2', 'auditor:audit:1']);
+  assert.deepEqual(retry.calls[1].feedback, { findings: [finding, extra] });
+  assert.deepEqual(fixArtifacts(again.run), ['02-review-fix-1.json', '02-review-fix-2.json']);
+  assert.equal(s2.budget.repairAttempts['review-fix'], 2);
+  releaseRun(again.handle);
+});
+
+test('workflow engine: a review-fix the arbiter let proceed is not ruled on again when its seal was interrupted', async (t) => {
+  const { ctx, run, handle } = setup(t, { policy: withLimits({ maxBlockedRulings: 1 }) });
+  const finding = { code: 'bug', severity: 'high', path: 'src/a.js', evidence: 'wrong branch' };
+  const provider = fakeProvider({
+    'reviewer:review': [{ status: 'needs_changes', findings: [finding] }],
+    'coder:review-fix': [{ status: 'blocked', needsInput: ['may I rewrite the tests?'] }],
+    'arbiter:review-fix': [{ status: 'completed' }],
+  });
+  const inner = fakeVerifier();
+  let stopped = false;
+  const verifier = {
+    ...inner,
+    seal() {
+      if (!stopped && provider.calls.some((c) => c.role === 'arbiter')) {
+        stopped = true;
+        throw new Error('the manager stopped while sealing the review-fix');
+      }
+      return inner.seal();
+    },
+  };
+  await assert.rejects(runWorkflow(handle, { provider, verifier }), /stopped while sealing the review-fix/);
+  assert.equal(handle.state.status, 'INTERRUPTED');
+  assert.equal(handle.state.reviewFix.attempt, 1);
+  assert.deepEqual(events(run).filter((e) => e.type === 'blocked.ruled').map((e) => e.data.ruling), ['proceed']);
+  releaseRun(handle);
+
+  const again = acquireRun(ctx, run.runId);
+  const resumed = fakeProvider();
+  const recheck = fakeVerifier();
+  const state = await runWorkflow(again, { provider: resumed, verifier: recheck, resume: true, recovery: PASSED });
+  assert.equal(state.status, 'SUCCEEDED');
+  assert.deepEqual(callKeys(resumed), ['reviewer:review:2', 'auditor:audit:1']);
+  assert.deepEqual(recheck.runs.map((r) => r.stepId), ['review']);
+  assert.deepEqual(events(run).filter((e) => e.type === 'review-fix.resumed').map((e) => e.data), [{ stepId: 'review', attempt: 1, resultStored: true }]);
+  assert.equal(events(run).filter((e) => e.type === 'blocked.ruled').length, 1);
+  assert.deepEqual(fs.readdirSync(path.join(run.dir, 'artifacts')).filter((f) => f.includes('review-fix')), ['02-review-fix-1.json']);
+  assert.equal(state.reviewFix, undefined);
+  releaseRun(again);
+});
+
 test('workflow engine: an unexpected provider or verifier error leaves the run interrupted with the time it used', async (t) => {
   for (const [name, provider, verifier] of [
     ['provider', null, fakeVerifier()],
