@@ -1793,3 +1793,61 @@ test('apply refuses a project output when a link to outside the project appears 
   assert.match(results[0].error, /outside the project/);
   assert.deepEqual(fs.readdirSync(outside), []);
 });
+
+test('purge never removes a Gemini folder outside tmp or history for an unsafe projects.json id', async () => {
+  const { findAgentData } = await import('../src/project.js');
+  const { createContext } = await import('../src/context.js');
+  const sb = sandbox();
+  const ctx = createContext({ home: sb.home });
+  const root = path.join(sb.root, 'work');
+  const gemini = path.join(sb.home, '.gemini');
+  write(path.join(gemini, 'settings.json'), '{}\n');
+  write(path.join(gemini, 'tmp', 'work', 'chat.json'), '{}\n');
+  for (const bad of ['..', '.', `..${path.sep}..`, 'a/../..']) {
+    write(path.join(gemini, 'projects.json'), JSON.stringify({ projects: { [root]: bad } }));
+    const removable = findAgentData(ctx, root).filter((d) => d.remove).map((d) => path.resolve(d.path));
+    for (const p of removable) {
+      assert.ok(p.startsWith(path.join(gemini, 'tmp') + path.sep) || p.startsWith(path.join(gemini, 'history') + path.sep) || !p.startsWith(gemini), `id ${JSON.stringify(bad)} made purge remove ${p}`);
+    }
+  }
+  write(path.join(gemini, 'projects.json'), JSON.stringify({ projects: { [root]: 'work' } }));
+  assert.ok(findAgentData(ctx, root).some((d) => d.remove === 'dir' && path.resolve(d.path) === path.join(gemini, 'tmp', 'work')), 'a plain id is still removed');
+});
+
+test('purge keeps a Claude folder that holds a transcript whose folder cannot be read', async () => {
+  const { findAgentData } = await import('../src/project.js');
+  const { createContext } = await import('../src/context.js');
+  const sb = sandbox();
+  const ctx = createContext({ home: sb.home });
+  const root = path.join(sb.root, 'sample-a_portal');
+  const dir = path.join(sb.home, '.claude', 'projects', path.resolve(root).replace(/[^A-Za-z0-9]/g, '-'));
+  write(path.join(dir, 'a.jsonl'), `${JSON.stringify({ type: 'user', cwd: root })}\n`);
+  write(path.join(dir, 'b.jsonl'), `${JSON.stringify({ type: 'summary', summary: 'no folder recorded' })}\n`);
+  const late = [...Array.from({ length: 60 }, () => JSON.stringify({ type: 'file-history-snapshot' })), JSON.stringify({ type: 'user', cwd: root })];
+  write(path.join(dir, 'c.jsonl'), `${late.join('\n')}\n`);
+  write(path.join(dir, 'memory', 'MEMORY.md'), 'facts\n');
+  const items = findAgentData(ctx, root).filter((i) => i.agent === 'claude');
+  const removable = items.filter((i) => i.remove).map((i) => i.path);
+  assert.ok(!removable.includes(dir), 'the folder must not be removed as a whole');
+  assert.ok(removable.includes(path.join(dir, 'a.jsonl')));
+  assert.ok(removable.includes(path.join(dir, 'c.jsonl')), 'a folder recorded after line 50 still counts');
+  assert.ok(!removable.includes(path.join(dir, 'b.jsonl')));
+  assert.ok(items.some((i) => i.path === dir && i.remove === null));
+});
+
+test('purge refuses a project path that is a link to the home folder', async () => {
+  const { assertSafeRoot } = await import('../src/project.js');
+  const { createContext } = await import('../src/context.js');
+  const sb = sandbox();
+  const ctx = createContext({ home: sb.home });
+  const link = path.join(sb.root, 'looks-like-a-project');
+  try {
+    fs.symlinkSync(sb.home, link, IS_WIN ? 'junction' : 'dir');
+  } catch {
+    return;
+  }
+  assert.throws(() => assertSafeRoot(ctx, link), /refusing to purge.*home folder/);
+  const plain = path.join(sb.root, 'plain');
+  fs.mkdirSync(plain);
+  assert.doesNotThrow(() => assertSafeRoot(ctx, plain));
+});

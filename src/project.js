@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { readText, exists, isDir, listFiles, listDirs } from './util/fsx.js';
+import { readText, exists, isDir, listFiles, listDirs, realTarget } from './util/fsx.js';
 import { listProjects, getProject } from './manifest.js';
 import { gitDir, normalizeKey } from './render.js';
 import { which, run } from './util/proc.js';
@@ -133,12 +133,13 @@ function isWithin(child, parent) {
 
 export function assertSafeRoot(ctx, root) {
   const r = path.resolve(root);
+  const real = realTarget(r);
   const reasons = [];
-  if (path.dirname(r) === r) {
+  if (path.dirname(r) === r || path.dirname(real) === real) {
     reasons.push('it is a drive or filesystem root');
   }
   for (const [label, p] of [['your home folder', ctx.paths.home], ['the agent-layers state folder', ctx.paths.stateDir], ['the setup repository', ctx.sourceDir]]) {
-    if (p && isWithin(p, r)) {
+    if (p && (isWithin(p, r) || isWithin(realTarget(p), real))) {
       reasons.push(`it contains ${label}`);
     }
   }
@@ -237,10 +238,11 @@ export function findAgentData(ctx, root, { otherRoots = [] } = {}) {
       const transcripts = listFiles(claudeDir, { recursive: false }).filter((f) => f.rel.endsWith('.jsonl'));
       const foreign = [];
       const own = [];
+      const unverified = [];
       for (const t of transcripts) {
         let cwd = null;
         try {
-          const lines = fs.readFileSync(t.abs, 'utf8').split('\n').slice(0, 50);
+          const lines = fs.readFileSync(t.abs, 'utf8').split('\n');
           for (const l of lines) {
             const m = /"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(l);
             if (m) {
@@ -251,17 +253,20 @@ export function findAgentData(ctx, root, { otherRoots = [] } = {}) {
         } catch {
           cwd = null;
         }
-        if (cwd && !belongs(cwd)) {
+        if (!cwd) {
+          unverified.push(t);
+        } else if (!belongs(cwd)) {
           foreign.push(t);
         } else {
           own.push(t);
         }
       }
-      if (!foreign.length) {
+      if (!foreign.length && !unverified.length) {
         items.push({ agent: 'claude', kind: 'transcripts and auto memory', path: claudeDir, bytes: dirSize(claudeDir), remove: 'dir' });
       } else {
         own.forEach((t) => items.push({ agent: 'claude', kind: 'transcript', path: t.abs, bytes: fs.statSync(t.abs).size, remove: 'file' }));
-        items.push({ agent: 'claude', kind: `folder shared with ${foreign.length} transcript(s) of another folder that maps to the same name; memory left for manual review`, path: claudeDir, remove: null });
+        const why = [foreign.length ? `${foreign.length} transcript(s) of another folder that maps to the same name` : '', unverified.length ? `${unverified.length} transcript(s) that record no folder` : ''].filter(Boolean).join(' and ');
+        items.push({ agent: 'claude', kind: `folder with ${why}; those and the memory are left for manual review`, path: claudeDir, remove: null });
       }
     }
   }
@@ -295,6 +300,10 @@ export function findAgentData(ctx, root, { otherRoots = [] } = {}) {
     }
   }
   for (const id of geminiIds) {
+    if (typeof id !== 'string' || id === '.' || id === '..' || !/^[^\\/:]+$/.test(id)) {
+      items.push({ agent: 'gemini', kind: `projects.json gives this folder the id ${JSON.stringify(id)}, which is not a plain folder name; check ~/.gemini/tmp and ~/.gemini/history manually`, path: path.join(p.geminiHome, 'projects.json'), remove: null });
+      continue;
+    }
     for (const sub of ['tmp', 'history']) {
       const d = path.join(p.geminiHome, sub, id);
       if (isDir(d)) {
