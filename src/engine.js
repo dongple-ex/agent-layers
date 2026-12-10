@@ -589,7 +589,12 @@ function planRemoval(rec, forget = []) {
         action: removable.length ? 'remove' : 'drift',
         reason: changed.length ? `changed outside agent-layers and left in place: ${changed.join(', ')}` : undefined,
         details: removable.map((n) => `- MCP server ${n}`),
-        apply: () => removable.forEach((n) => run('claude', ['mcp', 'remove', n, '-s', rec.scope], { cwd: rec.cwd || undefined })),
+        apply: () => removable.forEach((n) => {
+          const r = run('claude', ['mcp', 'remove', n, '-s', rec.scope], { cwd: rec.cwd || undefined });
+          if (r.code !== 0) {
+            throw new Error(`claude mcp remove ${n} failed: ${(r.stderr || r.stdout).trim()}`);
+          }
+        }),
       };
     }
     default:

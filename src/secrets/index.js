@@ -14,6 +14,14 @@ export function validateName(name) {
   }
 }
 
+export function macKeychainAddInput(svc, name, value) {
+  if ([svc, name, value].some((s) => /[\r\n\0]/.test(String(s)))) {
+    throw new Error('macOS Keychain values, names and the secrets service cannot contain line breaks or NUL characters, because "security -i" runs each line as a separate command. Use the "file" backend or an AGENT_LAYERS_SECRET_<NAME> variable for multi-line values');
+  }
+  const q = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return `add-generic-password -U -s ${q(svc)} -a ${q(name)} -w ${q(value)}\n`;
+}
+
 function service(ctx) {
   return ctx.manifestOptions?.secrets?.service || ctx.config.secrets?.service || 'agent-layers';
 }
@@ -75,8 +83,7 @@ const keychain = {
       return;
     }
     if (process.platform === 'darwin') {
-      const q = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-      const r = run('security', ['-i'], { input: `add-generic-password -U -s ${q(service(ctx))} -a ${q(name)} -w ${q(value)}\n` });
+      const r = run('security', ['-i'], { input: macKeychainAddInput(service(ctx), name, value) });
       if (r.code !== 0) {
         throw new Error(`macOS Keychain write failed: ${r.stderr.trim()}`);
       }

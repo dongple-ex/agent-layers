@@ -79,6 +79,7 @@ if (args[0] === 'mcp' && args[1] === 'add-json') {
   data.mcpServers[args[2]] = cfg;
   fs.writeFileSync(store, JSON.stringify(data, null, 2));
 } else if (args[0] === 'mcp' && args[1] === 'remove') {
+  if (args[2] === process.env.FAKE_CLAUDE_FAIL_REMOVE) { process.stderr.write('simulated remove failure'); process.exit(1); }
   delete data.mcpServers[args[2]];
   fs.writeFileSync(store, JSON.stringify(data, null, 2));
 }
@@ -1677,4 +1678,61 @@ test('apply and uninstall on a copied home keep the outputs of the original home
   assert.deepEqual(snapshot(sb.home, ['backups']), original, 'the second apply on the copy changed the original home');
   r = cli(copy, ['uninstall', '--yes']);
   assert.deepEqual(snapshot(sb.home, ['backups']), original, `uninstall on the copy changed the original home\n${r.out}`);
+});
+
+test('a __proto__ key in a settings fragment is refused and never reaches Object.prototype', async () => {
+  const { parseJsonc } = await import('../src/formats/jsonc.js');
+  const { planManagedMerge, deepMerge } = await import('../src/formats/jsonmerge.js');
+  try {
+    assert.throws(() => planManagedMerge({}, parseJsonc('{"a": {"__proto__": {"pollutedByMerge": true}}}')), /'__proto__' is not supported/);
+    assert.throws(() => deepMerge({}, parseJsonc('{"__proto__": {"pollutedByDeepMerge": true}}')), /'__proto__' is not supported/);
+    assert.equal(({}).pollutedByMerge, undefined);
+    assert.equal(({}).pollutedByDeepMerge, undefined);
+    const ok = planManagedMerge({}, parseJsonc('{"constructor": {"x": 1}, "prototype": 2}'));
+    assert.deepEqual(ok.result, { constructor: { x: 1 }, prototype: 2 });
+  } finally {
+    delete Object.prototype.pollutedByMerge;
+    delete Object.prototype.pollutedByDeepMerge;
+  }
+});
+
+test('windows shims refuse arguments with line breaks instead of silently dropping the rest', { skip: !IS_WIN }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-layers-shim-'));
+  tempRoots.push(dir);
+  fakeCommand(dir, 'echoargs', "process.stdout.write(JSON.stringify(process.argv.slice(2)));");
+  for (const arg of ['line1\nline2', 'line1\r\nline2', 'a\r&echo x']) {
+    assert.throws(() => run(path.join(dir, 'echoargs.cmd'), [arg, 'second']), /line break/);
+  }
+});
+
+test('#2 claude CLI route: a failed MCP removal keeps the record', () => {
+  const sb = sandbox();
+  manifest(sb, ['claude'], { claude: { mcp: 'cli' } });
+  const bin = path.join(sb.root, 'fakebin');
+  fakeCommand(bin, 'claude', FAKE_CLAUDE);
+  const store = path.join(sb.home, '.claude.json');
+  const log = path.join(sb.root, 'claude.log');
+  fs.writeFileSync(log, '');
+  write(path.join(sb.source, 'base', 'mcp', 'svc.jsonc'), JSON.stringify({ command: 'svc', args: [] }));
+  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, AGENT_LAYERS_SANDBOX_CLAUDE_CLI: '1', FAKE_CLAUDE_JSON: store, FAKE_CLAUDE_LOG: log };
+  let r = cli(sb, ['apply', '--yes'], { env });
+  assert.equal(r.code, 0, r.out);
+  fs.rmSync(path.join(sb.source, 'base', 'mcp', 'svc.jsonc'));
+  r = cli(sb, ['apply', '--yes'], { env: { ...env, FAKE_CLAUDE_FAIL_REMOVE: 'svc' } });
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /simulated remove failure/);
+  assert.ok(JSON.parse(read(store)).mcpServers.svc);
+  const state = JSON.parse(read(path.join(sb.home, '.agent-layers', 'state.json')));
+  assert.ok(Object.values(state.outputs).some((o) => o.type === 'claude-mcp'), 'the record must stay while the server is still registered');
+  r = cli(sb, ['apply', '--yes'], { env });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(JSON.parse(read(store)).mcpServers.svc, undefined);
+});
+
+test('macOS keychain input refuses line breaks that security -i would run as another command', async () => {
+  const { macKeychainAddInput } = await import('../src/secrets/index.js');
+  assert.equal(macKeychainAddInput('agent-layers', 'gh/token', 'a"b\\c'), 'add-generic-password -U -s "agent-layers" -a "gh/token" -w "a\\"b\\\\c"\n');
+  assert.throws(() => macKeychainAddInput('agent-layers', 'gh/token', 'x\ndelete-generic-password -s other'), /line break/);
+  assert.throws(() => macKeychainAddInput('svc\nfind-generic-password', 'gh/token', 'x'), /line break/);
+  assert.throws(() => macKeychainAddInput('agent-layers', 'gh/token', 'x\0y'), /line break/);
 });
