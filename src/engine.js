@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readText, writeTextAtomic, writeBytesAtomic, exists, isDir, sha256, hashFiles, readDirSnapshot, removePath, timestamp } from './util/fsx.js';
+import { readText, writeTextAtomic, writeBytesAtomic, exists, isDir, sha256, hashFiles, readDirSnapshot, removePath, timestamp, realTarget } from './util/fsx.js';
 import { getBlockContent, upsertBlock, removeBlock } from './formats/mdblock.js';
 import { parseJsonc, stripJsonc } from './formats/jsonc.js';
 import { planManagedMerge, valueHash, getAt, flattenLeaves, pathKey, clone, forgetEntryFor } from './formats/jsonmerge.js';
@@ -58,6 +58,21 @@ export function rawHash(p, dir = false) {
   } catch {
     return null;
   }
+}
+
+function linkEscape(o) {
+  if (!o || !o.stayWithin) {
+    return null;
+  }
+  const roots = o.stayWithin.map(realTarget);
+  const targets = [o.path, ...(o.type === 'dir' ? (o.files || []).map((f) => path.join(o.path, ...f.rel.split('/'))) : [])];
+  for (const t of targets) {
+    const real = realTarget(t);
+    if (!roots.some((r) => isWithinPath(real, r))) {
+      return `a link makes ${t} lead to ${real}, outside the project; agent-layers does not write project outputs outside the project. Remove the link or point it inside ${o.stayWithin[0]}`;
+    }
+  }
+  return null;
 }
 
 function backupFile(ctx, plan, file) {
@@ -630,7 +645,8 @@ export function buildPlan(ctx, { outputs, state, scopeKey, removals = true, sele
     const planner = PLANNERS[o.type];
     let item;
     try {
-      item = planner(o, record, { forget: forgetFor(o.path) });
+      const escape = linkEscape(o);
+      item = escape ? { action: 'error', reason: escape } : planner(o, record, { forget: forgetFor(o.path) });
     } catch (err) {
       item = { action: 'error', reason: err.message };
     }
@@ -720,6 +736,10 @@ export function applyPlan(ctx, plan, state, { force = false, scope, project = nu
           pruneEmptyParents(it.path, root);
         }
       } else {
+        const escape = linkEscape(it.output);
+        if (escape) {
+          throw new Error(escape);
+        }
         if (it.type === 'claude-mcp') {
           backupFile(ctx, plan, it.path);
         } else if ((it.action === 'update' || it.action === 'conflict' || it.action === 'drift') && !it.forgetOnly) {

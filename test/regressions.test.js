@@ -1736,3 +1736,60 @@ test('macOS keychain input refuses line breaks that security -i would run as ano
   assert.throws(() => macKeychainAddInput('svc\nfind-generic-password', 'gh/token', 'x'), /line break/);
   assert.throws(() => macKeychainAddInput('agent-layers', 'gh/token', 'x\0y'), /line break/);
 });
+
+test('project outputs behind a link that leads outside the project are errors and never written', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  manifest(sb, ['claude']);
+  const repo = path.join(sb.root, 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  spawnSync('git', ['init', '-q', repo]);
+  write(path.join(sb.source, 'projects', 'p', 'project.jsonc'), JSON.stringify({ name: 'p', mode: 'private', match: { dirName: ['repo'] } }));
+  write(path.join(sb.source, 'projects', 'p', 'skills', 'demo', 'SKILL.md'), '---\nname: demo\ndescription: d\n---\n# Demo\n');
+  const outside = path.join(sb.root, 'outside');
+  fs.mkdirSync(outside);
+  const link = path.join(repo, '.claude');
+  try {
+    fs.symlinkSync(outside, link, IS_WIN ? 'junction' : 'dir');
+  } catch {
+    return;
+  }
+  let r = cli(sb, ['project', 'plan'], { cwd: repo });
+  assert.match(r.out, /error/);
+  assert.match(r.out, /outside the project/);
+  r = cli(sb, ['project', 'apply', '--yes'], { cwd: repo });
+  assert.deepEqual(fs.readdirSync(outside), [], `nothing may be written outside the project\n${r.out}`);
+
+  fs.rmSync(link, { recursive: false, force: true });
+  if (fs.existsSync(link)) {
+    fs.rmdirSync(link);
+  }
+  const inside = path.join(repo, 'local-claude');
+  fs.mkdirSync(inside);
+  fs.symlinkSync(inside, link, IS_WIN ? 'junction' : 'dir');
+  r = cli(sb, ['project', 'apply', '--yes'], { cwd: repo });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(inside, 'skills', 'demo', 'SKILL.md')), `a link that stays inside the project is still written through\n${r.out}`);
+});
+
+test('apply refuses a project output when a link to outside the project appears after the plan', async () => {
+  const { buildPlan, applyPlan } = await import('../src/engine.js');
+  const sb = sandbox();
+  const ctx = { paths: { stateDir: path.join(sb.home, '.agent-layers') } };
+  const repo = path.join(sb.root, 'repo');
+  const outside = path.join(sb.root, 'outside');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(outside);
+  const state = { version: 1, outputs: {}, projects: {}, history: [] };
+  const o = { id: 'project|file|x', type: 'file', path: path.join(repo, '.claude', 'x.md'), content: '# x\n', adapters: new Set(['claude']), stayWithin: [repo] };
+  const plan = buildPlan(ctx, { outputs: [o], state, scopeKey: 'project:p' });
+  assert.equal(plan.items[0].action, 'create');
+  try {
+    fs.symlinkSync(outside, path.join(repo, '.claude'), IS_WIN ? 'junction' : 'dir');
+  } catch {
+    return;
+  }
+  const results = applyPlan(ctx, plan, state, { scope: 'project', project: 'p', root: repo });
+  assert.equal(results[0].status, 'failed');
+  assert.match(results[0].error, /outside the project/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});

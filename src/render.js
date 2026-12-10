@@ -856,6 +856,11 @@ export function renderScope(ctx, { scope, manifest, merged, adapters, project = 
       notes.push({ level: 'warn', msg: `${root} is not a git repository; generated private files cannot be excluded from version control` });
     }
     assertOutputsWithin(outputs, [root, gd].filter(Boolean), [p.claudeJson]);
+    for (const o of outputs) {
+      if (normalizeKey(o.path) !== normalizeKey(p.claudeJson)) {
+        o.stayWithin = [root, gd].filter(Boolean);
+      }
+    }
   }
 
   return { outputs, notes, requiredEnv: [...requiredEnv].sort(), executables: [...executables].sort(), vars, forget };

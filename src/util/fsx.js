@@ -92,6 +92,26 @@ export function resolveWriteTarget(file) {
   return file;
 }
 
+export function realTarget(p) {
+  const rest = [];
+  let cur = path.resolve(p);
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest);
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+        throw err;
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      return path.resolve(p);
+    }
+    rest.unshift(path.basename(cur));
+    cur = parent;
+  }
+}
+
 export function tryChmod(p, mode) {
   try {
     fs.chmodSync(p, mode);
