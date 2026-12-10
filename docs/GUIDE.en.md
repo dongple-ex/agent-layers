@@ -652,6 +652,7 @@ How to read `plan` output:
 - "Executable content" at the end of `plan` lists commands that will run with your user rights (MCP servers, skill scripts, the status line, ...). Make sure you recognize them.
 - Files copied as they are into your home or project folder (`files/home/`, `files/project/`) are listed there too, as `home file:` and `project file:`, because startup items and shell profiles can run whatever their extension.
 - Links (symlinks, junctions) inside the setup repository are copied only when they point to a file inside the same layer folder. Links that point outside the layer or to a folder are not copied, and a warning is shown.
+- In a project, an output whose path passes through a link (symlink, junction) that leads outside the project folder is shown as `error` and is not written. Links that stay inside the project are followed as before.
 - Control characters in the output are shown as visible text such as `\x1b`.
 - Password and token values are shown as `***` in `--diff` output.
 

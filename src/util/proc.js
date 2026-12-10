@@ -47,6 +47,10 @@ export function escapeCmdArgument(arg, batch) {
 }
 
 function windowsShimInvocation(resolved, args) {
+  const broken = args.findIndex((a) => /[\r\n]/.test(String(a)));
+  if (broken >= 0) {
+    throw new Error(`cannot pass argument ${broken + 1} to ${path.basename(resolved)}: it contains a line break, and cmd.exe drops everything after it. Pass multi-line values with --env instead`);
+  }
   const line = [escapeCmdCommand(path.normalize(resolved)), ...args.map((a) => escapeCmdArgument(a, true))].join(' ');
   return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
 }

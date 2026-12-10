@@ -5,6 +5,12 @@ export function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
+function assertSafeKey(key, prefix) {
+  if (key === '__proto__') {
+    throw new Error(`key '__proto__' is not supported (at ${[...prefix, key].join('.')})`);
+  }
+}
+
 export function clone(v) {
   return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 }
@@ -25,6 +31,7 @@ export function getAt(obj, path) {
 }
 
 export function setAt(obj, path, value) {
+  path.forEach((p, i) => assertSafeKey(p, path.slice(0, i)));
   let cur = obj;
   for (let i = 0; i < path.length - 1; i += 1) {
     const p = path[i];
@@ -71,6 +78,7 @@ function matchesAtomic(path, patterns) {
 export function flattenLeaves(fragment, atomic = [], prefix = []) {
   const out = [];
   for (const [k, v] of Object.entries(fragment || {})) {
+    assertSafeKey(k, prefix);
     const p = [...prefix, k];
     if (isPlainObject(v) && Object.keys(v).length > 0 && !matchesAtomic(p, atomic)) {
       out.push(...flattenLeaves(v, atomic, p));
@@ -161,6 +169,7 @@ export function deepMerge(base, over) {
   }
   const out = clone(base);
   for (const [k, v] of Object.entries(over)) {
+    assertSafeKey(k, []);
     if (isPlainObject(v) && isPlainObject(out[k])) {
       out[k] = deepMerge(out[k], v);
     } else {
