@@ -860,6 +860,98 @@ function cmdExec(ctx, flags, rest) {
   return runInherit(rest[0], rest.slice(1).map(sub), { env });
 }
 
+function emptyOrMissing(dir) {
+  return !exists(dir) || (isDir(dir) && fs.readdirSync(dir).length === 0);
+}
+
+function remoteKey(url) {
+  const u = url.trim().replace(/[\\/]+$/, '').replace(/\.git$/i, '');
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(u);
+  if (scheme && scheme[1].toLowerCase() === 'file') {
+    try {
+      return remoteKey(fileURLToPath(u));
+    } catch {
+      return u.toLowerCase();
+    }
+  }
+  if (scheme) {
+    const parsed = URL.canParse(u) ? new URL(u) : null;
+    return (parsed ? `${parsed.host}${parsed.pathname}` : u).toLowerCase();
+  }
+  const scp = /^(?:[^@/\\]+@)?([^:/\\]{2,}):(.+)$/.exec(u);
+  if (scp) {
+    return `${scp[1]}/${scp[2].replace(/^\/+/, '')}`.toLowerCase();
+  }
+  const local = path.resolve(u).replace(/\\/g, '/');
+  return process.platform === 'win32' ? local.toLowerCase() : local;
+}
+
+function cloneTopOf(e) {
+  let dir = e.dir || e.projectsDir;
+  for (;;) {
+    if (exists(path.join(dir, '.git'))) {
+      return remoteKey(run('git', ['-C', dir, 'config', '--get', 'remote.origin.url']).stdout) === remoteKey(e.git) ? dir : null;
+    }
+    if (path.dirname(dir) === dir) {
+      return null;
+    }
+    dir = path.dirname(dir);
+  }
+}
+
+function extendsNeedsClone(e) {
+  return Boolean(e.git) && (e.dir ? emptyOrMissing(e.dir) && !cloneTopOf(e) : !isDir(path.dirname(e.projectsDir)));
+}
+
+function cloneExtends(ctx, e) {
+  if (!e.dir) {
+    const cloneDir = path.dirname(e.projectsDir);
+    info(c.bold(`git clone ${e.git} -> ${short(ctx, cloneDir)}`));
+    return runInherit('git', ['clone', e.git, cloneDir]);
+  }
+  const candidates = [];
+  for (let dir = e.dir; emptyOrMissing(dir) && path.dirname(dir) !== dir; dir = path.dirname(dir)) {
+    candidates.unshift(dir);
+  }
+  if (!candidates.length) {
+    error(`extends "${e.name}": cannot clone into ${short(ctx, e.dir)}; check "path"`);
+    return 1;
+  }
+  const holds = (tmp, top, inner) => inner && isWithinRoot(inner, top) && isDir(path.join(tmp, path.relative(top, inner)));
+  const tmp = path.join(path.dirname(candidates[0]), `.agent-layers-clone-${process.pid}`);
+  info(c.bold(`git clone ${e.git} -> ${short(ctx, tmp)}`));
+  try {
+    if (runInherit('git', ['clone', e.git, tmp]) !== 0) {
+      return 1;
+    }
+    const top = candidates.find((dir) => holds(tmp, dir, e.dir) || holds(tmp, dir, e.projectsDir));
+    for (let dir = path.dirname(candidates[0]); top === e.dir; dir = path.dirname(dir)) {
+      if (isDir(path.join(tmp, path.relative(dir, e.dir)))) {
+        error(`extends "${e.name}": the repository has ${path.relative(dir, e.dir)}, so it belongs at ${short(ctx, dir)}, which is not empty; empty that folder or change "path"`);
+        return 1;
+      }
+      if (path.dirname(dir) === dir) {
+        break;
+      }
+    }
+    if (exists(top)) {
+      for (const name of fs.readdirSync(tmp)) {
+        fs.renameSync(path.join(tmp, name), path.join(top, name));
+      }
+    } else {
+      fs.mkdirSync(path.dirname(top), { recursive: true });
+      fs.renameSync(tmp, top);
+    }
+    info(`  placed the clone at ${short(ctx, top)}`);
+    if (!isDir(e.dir)) {
+      warn(`extends "${e.name}": ${short(ctx, e.dir)} is not in the repository cloned into ${short(ctx, top)}; check "path"`);
+    }
+    return 0;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 function syncChoices(ctx, manifest) {
   const entries = manifest.extends.filter((e) => e.projectsDir);
   const choices = listProjects(manifest).map((p) => ({
@@ -869,7 +961,7 @@ function syncChoices(ctx, manifest) {
     entry: null,
   }));
   for (const e of entries) {
-    choices.push({ name: `extends:${e.name}`, from: 'external repository', dir: e.dir || path.dirname(e.projectsDir), entry: e });
+    choices.push({ name: `extends:${e.name}`, from: 'external repository', dir: (e.git && cloneTopOf(e)) || e.dir || path.dirname(e.projectsDir), entry: e });
   }
   return choices;
 }
@@ -940,7 +1032,9 @@ async function cmdSyncSelected(ctx, manifest, flags) {
   for (const choice of selected) {
     let dir = choice.dir;
     let git = null;
-    if (!exists(dir)) {
+    if (choice.entry && extendsNeedsClone(choice.entry)) {
+      git = choice.entry.git;
+    } else if (!exists(dir)) {
       if (!choice.entry?.git) {
         throw new Error(`"${choice.name}" is missing at ${dir}; configure its extends.git before syncing.`);
       }
@@ -956,13 +1050,18 @@ async function cmdSyncSelected(ctx, manifest, flags) {
     if (previous && previous.git !== git) {
       throw new Error(`conflicting Git sources for ${dir}; check the selected extends entries.`);
     }
-    repos.set(dir, { dir, git });
+    repos.set(dir, { dir, git, entry: choice.entry });
   }
   info(`Selected: ${selected.map((p) => p.name).join(', ')}`);
   info(`Syncing ${repos.size} whole Git repository/repositories; settings are not applied.`);
-  for (const { dir, git } of repos.values()) {
-    info(c.bold(git ? `git clone -> ${short(ctx, dir)}` : `git pull --ff-only (${short(ctx, dir)})`));
-    const code = runInherit('git', git ? ['clone', git, dir] : ['-C', dir, 'pull', '--ff-only']);
+  for (const { dir, git, entry } of repos.values()) {
+    if (git && !extendsNeedsClone(entry)) {
+      continue;
+    }
+    if (!git) {
+      info(c.bold(`git pull --ff-only (${short(ctx, dir)})`));
+    }
+    const code = git ? cloneExtends(ctx, entry) : runInherit('git', ['-C', dir, 'pull', '--ff-only']);
     if (code !== 0) {
       error(`git ${git ? 'clone' : 'pull'} failed in ${dir}; resolve it and retry the same sync selection.`);
       return 1;
@@ -978,7 +1077,7 @@ async function cmdSync(ctx, flags) {
     return cmdSyncSelected(ctx, manifest, flags);
   }
   const repoOf = (d) => (isDir(path.join(d, '.git')) ? d : isDir(path.join(path.dirname(d), '.git')) ? path.dirname(d) : null);
-  const repos = [ctx.sourceDir, ...manifest.extends.flatMap((e) => [e.dir, e.projectsDir]).filter(Boolean).map(repoOf).filter(Boolean)];
+  const repos = [ctx.sourceDir, ...manifest.extends.flatMap((e) => [e.dir, e.projectsDir]).filter(Boolean).map(repoOf).filter(Boolean), ...manifest.extends.filter((e) => e.git).map(cloneTopOf).filter(Boolean)];
   for (const repo of [...new Set(repos)]) {
     if (!isDir(path.join(repo, '.git'))) {
       warn(`${repo} is not a git checkout; skipped pull`);
@@ -992,12 +1091,8 @@ async function cmdSync(ctx, flags) {
     }
   }
   for (const e of manifest.extends) {
-    const cloneDir = e.dir || path.dirname(e.projectsDir);
-    if (!isDir(cloneDir) && e.git) {
-      info(c.bold(`git clone ${e.git} -> ${short(ctx, cloneDir)}`));
-      if (runInherit('git', ['clone', e.git, cloneDir]) !== 0) {
-        return 1;
-      }
+    if (extendsNeedsClone(e) && cloneExtends(ctx, e) !== 0) {
+      return 1;
     }
   }
   return cmdPlanApply(ctx, flags, [], true);

@@ -406,7 +406,7 @@ To share a single project with someone, keep it in a separate setup repository t
 | --- | --- |
 | `projects` | The `projects` folder of the other repository, relative to your setup repository |
 | `path` | The base layer of the other repository. Leave it out to import projects only |
-| `git` | Clone URL used by `agent-layers sync` when the folder is missing. Without `path`, it clones into the parent folder of `projects` |
+| `git` | Clone URL used by `agent-layers sync` when the folder is missing or empty. Without `path`, it clones into the parent folder of `projects`. With `path`, it puts the repository top where `path` (or `projects`) falls on the same folder inside it, using only folders that are missing or empty: for `../team/base`, the clone goes to `../team` when the repository has a `base` folder, otherwise to `../team/base`. If that place is a folder with files in it, sync stops with an error instead of cloning inside `path` |
 | `optional` | With `true`, `validate` does not report a missing folder as an error |
 
 - `agent-layers sync` also runs `git pull --ff-only` in the imported repository.

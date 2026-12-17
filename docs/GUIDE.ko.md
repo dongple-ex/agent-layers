@@ -406,7 +406,7 @@ project 레이어는 특정 프로젝트 폴더에서만 쓰는 내 설정입니
 | --- | --- |
 | `projects` | 가져올 저장소의 `projects` 폴더. 설정 저장소 기준 상대 경로로 씁니다 |
 | `path` | 가져올 저장소의 base 레이어. 프로젝트만 가져올 때는 생략합니다 |
-| `git` | 폴더가 없을 때 `agent-layers sync`가 복제할 주소. `path`가 없으면 `projects`의 상위 폴더에 복제합니다 |
+| `git` | 폴더가 없거나 비어 있을 때 `agent-layers sync`가 복제할 주소. `path`가 없으면 `projects`의 상위 폴더에 복제합니다. `path`가 있으면 저장소 안의 같은 폴더를 `path`(또는 `projects`)가 가리키도록 저장소 최상위 위치를 정하며, 없거나 비어 있는 폴더에만 복제합니다. `../team/base`이면 저장소에 `base` 폴더가 있을 때 `../team`에, 없으면 `../team/base`에 복제합니다. 그 위치가 파일이 있는 폴더이면 `path` 안에 복제하지 않고 오류로 멈춥니다 |
 | `optional` | `true`이면 폴더가 없어도 `validate`가 오류로 보지 않습니다 |
 
 - `agent-layers sync`는 가져온 저장소도 `git pull --ff-only`합니다.
