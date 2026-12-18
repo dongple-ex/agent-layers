@@ -170,6 +170,7 @@ agent-layers project purge sample-a   # 프로젝트가 끝났을 때 실행한�
 - `"memory": { "claude": "project" }`를 지정하면 Claude Code 자동 메모리가 프로젝트 폴더 안에 저장되어, 프로젝트를 폐기할 때 함께 지워집니다.
 - `project purge`는 등록되지 않은 프로젝트 이름을 거부하고, 이 PC에서 적용한 적이 없는 프로젝트는 `--path`를 요구합니다. 드라이브 루트나 홈 폴더를 포함하는 폴더는 거부하며, 지우는 파일의 백업을 남기지 않습니다(그 프로젝트 파일의 이전 백업도 함께 지웁니다).
 - `project purge`는 agent-layers가 쓴 파일과, 그 폴더에 대한 에이전트의 로컬 데이터를 지웁니다. Claude 대화 기록과 메모리(또는 `claude purge`), Gemini CLI `tmp/`·`history/`, Antigravity 프로젝트 설정, Codex 세션 기록, Copilot 세션 상태가 대상입니다. Codex 전역 메모리와 클라우드에 동기화된 세션은 직접 확인하도록 목록만 보여 줍니다.
+- 에이전트 데이터는 폴더 단위로 지웁니다. 같은 폴더에 다른 프로젝트가 적용되어 있거나, 프로젝트 정의가 사라졌고 적용할 때 기록한 `agentData` 값도 없으면 데이터를 남기고 그 이유를 출력합니다. 지우려면 `--agent-data`를, 항상 남기려면 `--keep-agent-data`를 붙입니다.
 
 ## workflow (preview)
 

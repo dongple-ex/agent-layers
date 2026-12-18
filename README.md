@@ -224,6 +224,9 @@ agent-layers project purge sample-a   # at the end of the engagement
   Claude transcripts and memory (or `claude purge`), Gemini CLI `tmp/` and `history/`,
   Antigravity project settings, Codex session rollouts and Copilot session state. Global Codex
   memories and cloud-synced sessions are reported for manual review.
+- Agent data is removed per folder. When another project is applied at the same folder, or the
+  project definition is gone and no `agentData` value was recorded at apply, purge keeps agent
+  data and says why. Add `--agent-data` to remove it, or `--keep-agent-data` to always keep it.
 
 ## Workflow (preview)
 

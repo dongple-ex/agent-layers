@@ -390,7 +390,12 @@ project 레이어는 특정 프로젝트 폴더에서만 쓰는 내 설정입니
 | `"memory": { "claude": "project" }` | Claude 자동 메모리를 프로젝트 폴더 안(git 제외)에 두어, 폴더와 함께 지울 수 있게 합니다. `"project"` 대신 프로젝트 폴더 안의 상대 경로를 적을 수도 있습니다. 프로젝트 폴더 밖 경로는 적용하지 않고 오류로 알립니다 |
 | `"purge": { "agentData": true }` | `purge`할 때 그 프로젝트의 에이전트 대화 기록도 함께 지웁니다 |
 
-⚠️ `project purge`는 되돌리기용 명령이 아닙니다. `agentData`가 `true`이면 그 프로젝트의 Claude 대화 기록과 메모리, Gemini 기록, Codex 세션 기록까지 지웁니다. 기록을 남기려면 `--keep-agent-data`를 붙입니다.
+⚠️ `project purge`는 되돌리기용 명령이 아닙니다. `agentData`가 `true`이면 그 프로젝트 폴더의 Claude 대화 기록과 메모리, Gemini 기록, Codex 세션 기록까지 지웁니다. 기록을 남기려면 `--keep-agent-data`를 붙입니다.
+
+- 지우는 범위는 프로젝트 단위가 아니라 프로젝트 폴더 단위입니다. 같은 폴더에 다른 프로젝트가 적용되어 있으면 기록을 지우지 않고 검토 목록으로만 보여 줍니다. 그래도 지우려면 `--agent-data`를 붙입니다.
+- 프로젝트 정의를 먼저 지운 뒤 purge하면, 적용할 때 기록해 둔 `agentData` 값을 씁니다. 기록이 없으면(0.1.12 이하로 적용한 경우) 기록을 남기고, 지우려면 `--agent-data`를 붙이라고 알립니다.
+- 기록을 남길 때는 `Agent data: kept (이유)` 줄을 출력하고, 프로젝트 폴더 안의 메모리 폴더(`memory.claude`)는 `.git/info/exclude`에 남겨 git에 드러나지 않게 합니다.
+- `memory.claude`에 직접 적은 폴더는 기록을 지울 때 함께 지웁니다. 그 폴더에 git이 추적하는 파일이 있으면 지우지 않고 검토 목록으로 보여 줍니다.
 
 ### 다른 설정 저장소의 프로젝트 가져오기
 
@@ -413,6 +418,7 @@ project 레이어는 특정 프로젝트 폴더에서만 쓰는 내 설정입니
 - `agent-layers project list`의 `from` 열에 `source`(내 저장소) 또는 `extends:<이름>`이 표시됩니다.
 - 내 저장소와 가져온 저장소에 같은 이름의 프로젝트가 있으면 오류가 납니다. 적용 기록을 프로젝트 이름으로 구분하기 때문입니다. 한쪽 이름을 바꿉니다.
 - `project purge --remove-source`는 내 저장소의 프로젝트만 지웁니다. 가져온 프로젝트의 소스는 그 저장소에서 지웁니다.
+- `path`로 가져온 base 레이어와 내 base 레이어에 같은 이름의 규칙·스킬·명령·서브에이전트·MCP 서버가 있으면 내 것이 배포됩니다. 이때 `plan`, `apply`, `sync`가 `warn ... overrides layer <이름>; the version from extends layer <이름> is not deployed`로 알립니다. 가져온 쪽을 쓰려면 내 저장소에서 같은 이름의 항목을 지웁니다.
 
 ### 프로젝트를 골라서 내려받기
 

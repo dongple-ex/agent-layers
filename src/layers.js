@@ -253,7 +253,7 @@ export function loadUserLayers(ctx, manifest, onMissing) {
       }
       throw new Error(`extends layer "${e.name}" not found at ${e.dir}${e.git ? ` (clone ${e.git} there, or run "agent-layers sync")` : ''}`);
     }
-    layers.push(loadLayer(e.dir, e.name, ctx.os));
+    layers.push({ ...loadLayer(e.dir, e.name, ctx.os), extendsLayer: true });
   }
   layers.push(loadLayer(manifest.baseDir, 'base', ctx.os));
   return layers;
@@ -261,25 +261,32 @@ export function loadUserLayers(ctx, manifest, onMissing) {
 
 export function mergeLayers(layers) {
   const merged = { layers: layers.map((l) => l.name), instructions: [], skills: [], commands: [], agents: [], mcp: [], settings: {}, forget: layers.flatMap((l) => (l.forget || []).map((f) => ({ ...f, layer: l.name }))), files: {}, shadowed: [], skipped: layers.flatMap((l) => l.skipped || []) };
+  const owners = new Map();
+  const shadow = (key, name, layer, over) => {
+    const owner = owners.get(`${key}\0${name}`);
+    merged.shadowed.push({ kind: key, name, by: layer.name, over, overExtends: Boolean(owner && owner !== layer && owner.extendsLayer) });
+  };
   const byName = (key, item, layer) => {
     const list = merged[key];
     const idx = list.findIndex((x) => x.name === item.name);
     if (idx >= 0) {
-      merged.shadowed.push({ kind: key, name: item.name, by: layer.name, over: list[idx].layer });
+      shadow(key, item.name, layer, list[idx].layer);
       list[idx] = { ...item, layer: layer.name };
     } else {
       list.push({ ...item, layer: layer.name });
     }
+    owners.set(`${key}\0${item.name}`, layer);
   };
   for (const layer of layers) {
     for (const ins of layer.instructions) {
       const idx = merged.instructions.findIndex((x) => x.id === ins.id);
       if (idx >= 0) {
-        merged.shadowed.push({ kind: 'instructions', name: ins.id, by: layer.name, over: merged.instructions[idx].layer });
+        shadow('instructions', ins.id, layer, merged.instructions[idx].layer);
         merged.instructions[idx] = { ...ins, layer: layer.name };
       } else {
         merged.instructions.push({ ...ins, layer: layer.name });
       }
+      owners.set(`instructions\0${ins.id}`, layer);
     }
     layer.skills.forEach((s) => byName('skills', s, layer));
     layer.commands.forEach((s) => byName('commands', s, layer));
