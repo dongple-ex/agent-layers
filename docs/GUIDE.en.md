@@ -390,7 +390,12 @@ Settings in `project.jsonc` you will change most often:
 | `"memory": { "claude": "project" }` | Keep Claude's auto memory inside the project folder (git-excluded) so it is removed with the folder. A relative path inside the project folder also works in place of `"project"`; a path outside the project folder is not applied and is reported as an error |
 | `"purge": { "agentData": true }` | `purge` also removes this project's agent conversation records |
 
-⚠️ `project purge` is not an undo command. With `agentData` set to `true`, it also removes the project's Claude transcripts and memory, Gemini history and Codex sessions. Add `--keep-agent-data` to keep them.
+⚠️ `project purge` is not an undo command. With `agentData` set to `true`, it also removes the Claude transcripts and memory, Gemini history and Codex sessions of the project folder. Add `--keep-agent-data` to keep them.
+
+- Agent data is removed per project folder, not per project. When another project is applied at the same folder, purge only lists the agent data for review. Add `--agent-data` to remove it anyway.
+- When you delete the project definition before you purge, purge uses the `agentData` value recorded when the project was applied. Without a recorded value (applied with 0.1.12 or earlier), it keeps agent data and tells you to add `--agent-data` to remove it.
+- When agent data is kept, purge prints `Agent data: kept (reason)` and keeps the memory folder inside the project folder (`memory.claude`) in `.git/info/exclude`, so git does not show it.
+- A folder you set in `memory.claude` is removed with agent data. If it holds files tracked by git, purge lists it for review instead.
 
 ### Projects from another setup repository
 
@@ -413,6 +418,7 @@ To share a single project with someone, keep it in a separate setup repository t
 - The `from` column of `agent-layers project list` shows `source` (your repository) or `extends:<name>`.
 - A project name that exists in both repositories is an error, because applied records are keyed by project name. Rename one of them.
 - `project purge --remove-source` deletes projects of your own repository only. Delete an imported project in its own repository.
+- When the base layer imported with `path` and your own base layer have a rule, skill, command, subagent or MCP server with the same name, yours is deployed. `plan`, `apply` and `sync` then warn with `warn ... overrides layer <name>; the version from extends layer <name> is not deployed`. To use the imported one, delete the item with that name from your repository.
 
 ### Downloading selected projects
 

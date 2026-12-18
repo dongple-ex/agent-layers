@@ -30,7 +30,7 @@ const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 const TEMPLATE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'init');
 const PERSONA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'persona');
 
-const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select']);
+const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -214,10 +214,10 @@ function printPlan(ctx, plan, rendered, flags, title) {
     for (const n of notes) {
       info(`  ${n.level === 'error' ? c.red(n.level) : n.level === 'warn' ? c.yellow(n.level) : c.gray(n.level)} ${printable(n.msg)}`);
     }
-    const hidden = rendered.notes.length - notes.length;
-    if (hidden > 0) {
-      info(c.gray(`  (${hidden} informational notes hidden; use --all)`));
-    }
+  }
+  const hidden = rendered.notes.length - notes.length;
+  if (hidden > 0) {
+    info(c.gray(`${notes.length ? '  ' : '\n'}(${hidden} informational notes hidden; use --all)`));
   }
   const changing = plan.items.some((it) => ['create', 'update', 'conflict', 'drift'].includes(it.action));
   if ((rendered.executables || []).length && (changing || flags.all)) {
@@ -258,7 +258,9 @@ function userRender(ctx, manifest, flags) {
   const adapters = resolveTargets(ctx, manifest, { only: list(flags.only), skip: list(flags.skip) });
   const rendered = renderScope(ctx, { scope: 'user', manifest, merged, adapters, resolveSecret: secretResolver(ctx) });
   for (const s of merged.shadowed) {
-    rendered.notes.push({ level: 'info', msg: `${s.kind} "${s.name}" from layer ${s.by} overrides layer ${s.over}` });
+    rendered.notes.push(s.overExtends
+      ? { level: 'warn', msg: `${s.kind} "${s.name}" from layer ${s.by} overrides layer ${s.over}; the version from extends layer ${s.over} is not deployed` }
+      : { level: 'info', msg: `${s.kind} "${s.name}" from layer ${s.by} overrides layer ${s.over}` });
   }
   pushSkippedLinks(rendered, merged);
   return { rendered, adapters, layers };
@@ -311,7 +313,7 @@ async function cmdPlanApply(ctx, flags, positional, apply) {
     const { rendered, adapters, project, root, how } = projectRender(ctx, manifest, flags, name);
     const scopeKey = scopeKeyOf('project', project.name, root);
     const plan = buildPlan(ctx, { outputs: rendered.outputs, state, scopeKey, removals: !flags['no-removals'], selected: flags.prune ? null : adapters.map((a) => a.id), forget: rendered.forget });
-    runs.push({ plan, rendered, scope: 'project', project: project.name, root, title: `Project "${project.name}" at ${short(ctx, root)} (${project.mode} mode, matched by ${how}; agents: ${adapters.map((a) => a.id).join(', ') || 'none'})` });
+    runs.push({ plan, rendered, scope: 'project', project: project.name, def: project, root, title: `Project "${project.name}" at ${short(ctx, root)} (${project.mode} mode, matched by ${how}; agents: ${adapters.map((a) => a.id).join(', ') || 'none'})` });
   }
   for (const r of runs) {
     printPlan(ctx, r.plan, r.rendered, flags, r.title);
@@ -324,6 +326,10 @@ async function cmdPlanApply(ctx, flags, positional, apply) {
   if (!todo) {
     for (const r of runs) {
       applyPlan(ctx, r.plan, state, { force: false, scope: r.scope, project: r.project, root: r.root });
+      const prev = r.scope === 'project' ? state.projects[r.project] : null;
+      if (prev && normalizeKey(prev.root) === normalizeKey(r.root)) {
+        state.projects[r.project] = { ...prev, ...purgeRecord(r.def, r.root) };
+      }
     }
     saveState(ctx, state);
     info('Nothing to apply.');
@@ -337,7 +343,7 @@ async function cmdPlanApply(ctx, flags, positional, apply) {
   for (const r of runs) {
     const results = applyPlan(ctx, r.plan, state, { force: Boolean(flags.force), scope: r.scope, project: r.project, root: r.root });
     if (r.scope === 'project') {
-      state.projects[r.project] = { root: r.root, appliedAt: new Date().toISOString() };
+      state.projects[r.project] = { root: r.root, appliedAt: new Date().toISOString(), ...purgeRecord(r.def, r.root) };
     }
     printResults(ctx, results, r.plan);
     failed += results.filter((x) => x.status === 'failed').length;
@@ -671,7 +677,10 @@ async function cmdProject(ctx, flags, positional) {
   if (sub === 'purge') {
     const name = positional[1];
     if (!name) {
-      throw new Error('usage: agent-layers project purge <name> [--path <folder>] [--yes] [--keep-agent-data] [--remove-source]');
+      throw new Error('usage: agent-layers project purge <name> [--path <folder>] [--yes] [--keep-agent-data | --agent-data] [--remove-source]');
+    }
+    if (flags['keep-agent-data'] && flags['agent-data']) {
+      throw new Error('pass either --keep-agent-data or --agent-data, not both');
     }
     const state = loadState(ctx);
     let project = null;
@@ -702,17 +711,37 @@ async function cmdProject(ctx, flags, positional) {
     const plan = buildPlan(ctx, { outputs: [], state, scopeKey, removals: true, backup: false });
     info(c.bold(`Purge project "${name}" at ${short(ctx, root)}`));
     printPlan(ctx, plan, { notes: [], requiredEnv: [] }, { ...flags, all: true }, 'Files written by agent-layers');
-    const wantAgentData = !flags['keep-agent-data'] && (project ? project.purge.agentData !== false : true);
+    const record = state.projects[name] || null;
+    const fromDefinition = project ? purgeRecord(project, root) : null;
+    const decision = flags['keep-agent-data'] ? { remove: false, why: '--keep-agent-data' }
+      : flags['agent-data'] ? { remove: true, why: '--agent-data' }
+      : fromDefinition ? { remove: fromDefinition.agentData, why: `agentData ${fromDefinition.agentData}, ${fromDefinition.agentDataFrom}` }
+      : typeof record?.agentData === 'boolean' ? { remove: record.agentData, why: `agentData ${record.agentData}, recorded when the project was applied${record.agentDataFrom ? ` (${record.agentDataFrom})` : ''}` }
+      : { remove: false, why: 'the project definition is gone and no agentData value was recorded when it was applied; pass --agent-data to remove agent data' };
+    const memoryRel = fromDefinition ? fromDefinition.memoryDir : typeof record?.memoryDir === 'string' ? record.memoryDir : null;
+    const memoryDir = memoryRel && isWithinRoot(path.resolve(root, memoryRel), root) && normalizeKey(path.resolve(root, memoryRel)) !== normalizeKey(root) ? path.resolve(root, memoryRel) : null;
     const otherRoots = Object.entries(state.projects).filter(([n]) => n !== name).map(([, v]) => v.root).filter(Boolean);
-    const data = wantAgentData ? findAgentData(ctx, root, { otherRoots }) : [];
-    if (wantAgentData) {
+    const sameRoot = Object.entries(state.projects).filter(([n, v]) => n !== name && v?.root && normalizeKey(v.root) === normalizeKey(root)).map(([n]) => n);
+    const reviewOnly = decision.remove && sameRoot.length > 0 && !flags['agent-data'];
+    let data = decision.remove ? findAgentData(ctx, root, { otherRoots, memoryDir }) : [];
+    if (reviewOnly) {
+      data = data.map((d) => ({ ...d, remove: null }));
+    }
+    const removeAgentData = decision.remove && !reviewOnly;
+    if (decision.remove) {
       info(c.bold('\nAgent data for this project on this machine'));
+      info(c.gray(`  checked: claude ${short(ctx, ctx.paths.claudeHome)}, codex ${short(ctx, ctx.paths.codexHome)}, gemini ${short(ctx, ctx.paths.geminiHome)}, copilot ${short(ctx, ctx.paths.copilotHome)}`));
+      if (reviewOnly) {
+        info(c.yellow(`  ${sameRoot.length > 1 ? 'projects' : 'project'} ${sameRoot.map((n) => `"${n}"`).join(', ')} also applied at this folder; agent data is listed for review and left in place. Pass --agent-data to remove it.`));
+      }
       if (!data.length) {
         info('  none found');
       }
       for (const d of data) {
         info(`  ${d.remove ? c.magenta('remove ') : c.yellow('review ')} ${d.agent.padEnd(12)} ${d.kind}${d.bytes ? ` (${Math.round(d.bytes / 1024)} KB)` : ''}\n           ${short(ctx, d.path)}`);
       }
+    } else {
+      info(`\nAgent data: kept (${decision.why})`);
     }
     if (flags['remove-source'] && project) {
       info(c.bold(`\nSource layer to delete: ${short(ctx, project.dir)}`));
@@ -724,14 +753,23 @@ async function cmdProject(ctx, flags, positional) {
     const results = applyPlan(ctx, plan, state, { scope: 'project', project: name, root });
     printResults(ctx, results, plan);
     const kept = plan.items.filter((it) => it.removal && it.action === 'drift' && it.type !== 'block' && isWithinRoot(it.path, root)).map((it) => escapeGitIgnorePath(`/${path.relative(root, it.path).split(path.sep).join('/')}${it.type === 'dir' ? '/' : ''}`));
+    const localDir = path.join(root, '.agent-layers');
+    const keptData = removeAgentData ? [] : [localDir, memoryDir]
+      .filter((d, i) => d && (i === 0 || !isWithinRoot(d, localDir)) && isDir(d) && listFiles(d).length)
+      .map((d) => escapeGitIgnorePath(`/${path.relative(root, d).split(path.sep).join('/')}/`));
     const gd = gitDir(root);
-    if (kept.length && gd) {
+    if ((kept.length || keptData.length) && gd) {
       const excludeFile = path.join(gd, 'info', 'exclude');
       const t = readText(excludeFile);
-      writeTextAtomic(excludeFile, upsertBlock(t ? t.text : '', `project.${name}`, kept.join('\n'), { style: 'hash' }), { bom: t ? t.bom : false, eol: t ? t.eol : 'lf' });
-      warn(`kept ${kept.length} locally modified file(s) and their .git/info/exclude entries: ${kept.join(', ')}`);
+      writeTextAtomic(excludeFile, upsertBlock(t ? t.text : '', `project.${name}`, [...kept, ...keptData].join('\n'), { style: 'hash' }), { bom: t ? t.bom : false, eol: t ? t.eol : 'lf' });
+      if (kept.length) {
+        warn(`kept ${kept.length} locally modified file(s) and their .git/info/exclude entries: ${kept.join(', ')}`);
+      }
+      if (keptData.length) {
+        info(`Kept the local agent data folder(s) and their .git/info/exclude entries: ${keptData.join(', ')}`);
+      }
     }
-    if (wantAgentData) {
+    if (removeAgentData) {
       for (const r of purgeAgentData(ctx, data)) {
         info(`  ${r.status === 'done' ? c.green('done') : c.red('failed')} ${r.it.agent} ${short(ctx, r.it.path)}${r.error ? ` ${r.error}` : ''}`);
       }
@@ -1298,7 +1336,7 @@ Project layers
   project list | init <name> [--mode private|shared] [--remote <glob>] [--dir-name <glob>]
   project plan|apply [name] [--path <folder>] [--diff] [--yes] [--force]
   project detect [--path <folder>]
-  project purge <name> [--path <folder>] [--keep-agent-data] [--remove-source] [--yes]
+  project purge <name> [--path <folder>] [--keep-agent-data | --agent-data] [--remove-source] [--yes]
 
 Secrets (OS keychain: Windows Credential Manager, macOS Keychain, libsecret)
   secrets list | check | set <name> [--value v] | get <name> [--show] | delete <name>
@@ -1389,4 +1427,14 @@ function isWithinRoot(p, root) {
   const a = normalizeKey(p);
   const b = normalizeKey(root);
   return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+}
+
+function purgeRecord(project, root) {
+  const memory = project.memory?.claude;
+  const dir = memory ? (memory === 'project' ? path.join(root, '.agent-layers', 'memory', 'claude') : path.resolve(root, String(memory))) : null;
+  const memoryDir = dir && isWithinRoot(dir, root) && normalizeKey(dir) !== normalizeKey(root) ? path.relative(root, dir).split(path.sep).join('/') : null;
+  const raw = project.raw?.purge;
+  const explicit = Boolean(raw && typeof raw === 'object' && 'agentData' in raw);
+  const where = project.origin ? `project "${project.name}" of extends layer ${project.origin}` : `project "${project.name}"`;
+  return { agentData: project.purge.agentData !== false, agentDataFrom: `${explicit ? 'set in' : 'default for'} ${where}`, memoryDir };
 }

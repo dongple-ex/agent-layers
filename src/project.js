@@ -214,7 +214,7 @@ function pathFieldsFromText(text) {
   return out;
 }
 
-export function findAgentData(ctx, root, { otherRoots = [] } = {}) {
+export function findAgentData(ctx, root, { otherRoots = [], memoryDir = null } = {}) {
   const p = ctx.paths;
   const items = [];
   const belongs = (candidate) => {
@@ -408,6 +408,14 @@ export function findAgentData(ctx, root, { otherRoots = [] } = {}) {
   if (isDir(localDir)) {
     items.push({ agent: 'agent-layers', kind: 'local project folder (Claude memory written there by the memory option)', path: localDir, bytes: dirSize(localDir), remove: 'dir' });
   }
+  if (memoryDir && !isWithin(memoryDir, localDir) && exists(memoryDir)) {
+    const why = memoryDirConcern(root, memoryDir, otherRoots);
+    if (why) {
+      items.push({ agent: 'agent-layers', kind: `Claude memory folder set by memory.claude, but ${why}; check it manually`, path: memoryDir, remove: null });
+    } else {
+      items.push({ agent: 'agent-layers', kind: 'Claude memory folder set by memory.claude', path: memoryDir, bytes: dirSize(memoryDir), remove: 'dir' });
+    }
+  }
   const backups = path.join(p.stateDir, 'backups');
   const mangle = (dir) => path.resolve(dir).replace(/^([A-Za-z]):/, '$1').replace(/[\\/:]+/g, '_').toLowerCase();
   const mangled = mangle(root);
@@ -427,6 +435,34 @@ export function findAgentData(ctx, root, { otherRoots = [] } = {}) {
     }
   }
   return items;
+}
+
+function memoryDirConcern(root, memoryDir, otherRoots) {
+  let st;
+  try {
+    st = fs.lstatSync(memoryDir);
+  } catch (err) {
+    return `it could not be read (${err.code || err.message})`;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return 'it is a link or not a folder';
+  }
+  const other = otherRoots.find((o) => normalizeKey(o) !== normalizeKey(root) && (isWithin(o, memoryDir) || isWithin(memoryDir, o)));
+  if (other) {
+    return `it overlaps the folder of another applied project (${other})`;
+  }
+  if (!which('git')) {
+    return 'git is not installed, so tracked files cannot be ruled out';
+  }
+  const rel = path.relative(root, memoryDir);
+  const r = run('git', ['-C', root, 'ls-files', '-z', '--', rel], { timeout: 20000 });
+  if (r.code !== 0) {
+    return `git ls-files failed (${(r.stderr || r.stdout).trim().split('\n')[0] || r.code})`;
+  }
+  if (r.stdout.split('\0').some(Boolean)) {
+    return 'it holds files tracked by git';
+  }
+  return null;
 }
 
 export function purgeAgentData(ctx, items) {
