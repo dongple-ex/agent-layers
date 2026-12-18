@@ -809,6 +809,260 @@ test('#19 extends projects: a missing folder is reported unless optional, and sy
   assert.match(r.out, /sample-a\s+extends:team/);
 });
 
+function teamOrigin(sb, layerDir, projectsDir = 'projects') {
+  const origin = path.join(sb.root, 'team-origin');
+  if (layerDir) {
+    write(path.join(origin, layerDir, 'skills', 'team-skill', 'SKILL.md'), '---\nname: team-skill\ndescription: Team skill\n---\n# Team\n');
+  }
+  if (projectsDir) {
+    sharedProject(path.join(origin, projectsDir), 'team-project', 'team-work');
+  }
+  syncGit(['init', '-q', origin]);
+  syncCommit(origin);
+  return origin;
+}
+
+function teamSkillApplied(sb, name = 'team-skill') {
+  return fs.existsSync(path.join(sb.home, '.claude', 'skills', name, 'SKILL.md'));
+}
+
+test('#19b extends path + git: sync clones the repository top, not into the layer folder', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  extendsManifest(sb, [{ name: 'team', path: '../team-clone/base', git: teamOrigin(sb, 'base'), optional: true }]);
+  let r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  const clone = path.join(sb.root, 'team-clone');
+  assert.ok(fs.existsSync(path.join(clone, '.git')), r.out);
+  assert.ok(!fs.existsSync(path.join(clone, 'base', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+  r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /git pull --ff-only \(.*team-clone\)/);
+});
+
+test('#19c extends path + projects + git: plain and selected sync clone one repository at the common top', { skip: !HAS_GIT }, () => {
+  const entry = (origin) => ({ name: 'team', path: '../team-clone/base', projects: '../team-clone/projects', git: origin });
+  let sb = sandbox();
+  extendsManifest(sb, [entry(teamOrigin(sb, 'base'))]);
+  let r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', '.git')), r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', 'projects', 'team-project', 'project.jsonc')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+  r = cli(sb, ['project', 'list']);
+  assert.match(r.out, /team-project\s+extends:team/);
+  sb = sandbox();
+  extendsManifest(sb, [entry(teamOrigin(sb, 'base'))]);
+  r = cli(sb, ['sync', '--projects', 'extends:team']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', '.git')), r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', 'base', 'skills', 'team-skill', 'SKILL.md')), r.out);
+  assert.ok(!teamSkillApplied(sb), 'selected sync must not apply settings');
+  r = cli(sb, ['sync', '--projects', 'extends:team']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /git pull --ff-only \(.*team-clone\)/);
+});
+
+test('#19d extends path + git: a layer at the repository top is still cloned into "path"', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  extendsManifest(sb, [{ name: 'team', path: '../team-layer', git: teamOrigin(sb, '.', null) }]);
+  const r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-layer', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+});
+
+test('#19e extends path + git: a layer at the repository top under a folder that does not exist yet is cloned into "path"', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  extendsManifest(sb, [{ name: 'team', path: '../vendor/team-layer', git: teamOrigin(sb, '.', null) }]);
+  let r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'vendor', 'team-layer', '.git')), r.out);
+  assert.ok(!fs.existsSync(path.join(sb.root, 'vendor', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+  r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /git pull --ff-only \(.*team-layer\)/);
+});
+
+test('#19f extends path + projects + git: a team repository without a projects folder yet still syncs', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  extendsManifest(sb, [{ name: 'team', path: '../team-clone/base', projects: '../team-clone/projects', git: teamOrigin(sb, 'base', null), optional: true }]);
+  const r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', '.git')), r.out);
+  assert.ok(!fs.existsSync(path.join(sb.root, 'team-clone', 'projects')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+});
+
+test('#19g extends path at the repository top + projects + git: sync clones into "path"', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  extendsManifest(sb, [{ name: 'team', path: '../team-clone', projects: '../team-clone/projects', git: teamOrigin(sb, '.') }]);
+  const r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+  assert.match(cli(sb, ['project', 'list']).out, /team-project\s+extends:team/);
+});
+
+test('#19h extends path + git: an empty folder made beforehand at the repository top is used for the clone', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  fs.mkdirSync(path.join(sb.root, 'team-clone'));
+  extendsManifest(sb, [{ name: 'team', path: '../team-clone/base', git: teamOrigin(sb, 'base') }]);
+  const r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', '.git')), r.out);
+  assert.ok(!fs.existsSync(path.join(sb.root, 'team-clone', 'base', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+});
+
+test('#19i extends path + projects + git: a repository top two levels up is cloned there and pulled by later syncs', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  const origin = teamOrigin(sb, 'layers/base', 'shared/projects');
+  extendsManifest(sb, [{ name: 'team', path: '../tc/layers/base', projects: '../tc/shared/projects', git: origin }]);
+  let r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'tc', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+  write(path.join(origin, 'layers', 'base', 'skills', 'new-skill', 'SKILL.md'), '---\nname: new-skill\ndescription: New skill\n---\n# New\n');
+  syncCommit(origin);
+  r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /git pull --ff-only \(.*tc\)/);
+  assert.ok(teamSkillApplied(sb, 'new-skill'), r.out);
+});
+
+test('#19j extends path + projects + git: a "path" missing from the clone is reported once and never cloned again inside it', { skip: !HAS_GIT }, () => {
+  const entry = (origin) => ({ name: 'team', path: '../tc/base', projects: '../tc/projects', git: origin, optional: true });
+  let sb = sandbox();
+  extendsManifest(sb, [entry(teamOrigin(sb, null))]);
+  for (const run of [1, 2]) {
+    const r = cli(sb, ['sync', '--yes']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, run === 1 ? /is not in the repository cloned into .*tc/ : /git pull --ff-only \(.*tc\)/);
+    assert.ok(fs.existsSync(path.join(sb.root, 'tc', '.git')), r.out);
+    assert.ok(!fs.existsSync(path.join(sb.root, 'tc', 'base')), r.out);
+  }
+  sb = sandbox();
+  extendsManifest(sb, [entry(teamOrigin(sb, null))]);
+  for (const run of [1, 2]) {
+    const r = cli(sb, ['sync', '--projects', 'extends:team']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, run === 1 ? /placed the clone at .*tc/ : /git pull --ff-only \(.*tc\)/);
+    assert.ok(!fs.existsSync(path.join(sb.root, 'tc', 'base')), r.out);
+  }
+});
+
+test('#19k extends path + git: a git repository above "path" with another origin does not stop the clone', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  syncGit(['init', '-q', sb.root]);
+  syncGit(['-C', sb.root, 'remote', 'add', 'origin', 'https://example.invalid/dotfiles.git']);
+  extendsManifest(sb, [{ name: 'team', path: '../team-clone/base', git: teamOrigin(sb, 'base') }]);
+  const r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-clone', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+});
+
+test('#19l extends path + git: an empty "path" folder made beforehand at the repository top is used for the clone', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  fs.mkdirSync(path.join(sb.root, 'team-layer'));
+  extendsManifest(sb, [{ name: 'team', path: '../team-layer', git: teamOrigin(sb, '.', null) }]);
+  const r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(sb.root, 'team-layer', '.git')), r.out);
+  assert.ok(teamSkillApplied(sb), r.out);
+});
+
+test('#19m extends path + git: a failed clone stops sync with an error and leaves no temporary folder', { skip: !HAS_GIT }, () => {
+  for (const args of [['sync', '--yes'], ['sync', '--projects', 'extends:team']]) {
+    const sb = sandbox();
+    extendsManifest(sb, [{ name: 'team', path: '../team-clone/base', projects: '../team-clone/projects', git: path.join(sb.root, 'missing-origin'), optional: true }]);
+    const r = cli(sb, args);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /fatal|failed/i, r.out);
+    assert.ok(!fs.existsSync(path.join(sb.root, 'team-clone')), r.out);
+    assert.deepEqual(fs.readdirSync(sb.root).filter((n) => n.startsWith('.agent-layers-clone-')), [], r.out);
+  }
+});
+
+test('#19n extends path + git: another spelling of the same origin still pulls the clone and never clones inside it', { skip: !HAS_GIT }, () => {
+  const respell = (origin) => `${origin.replace(/\\/g, '/')}/`;
+  let sb = sandbox();
+  let origin = teamOrigin(sb, 'layers/base', 'shared/projects');
+  extendsManifest(sb, [{ name: 'team', path: '../tc/layers/base', projects: '../tc/shared/projects', git: origin }]);
+  assert.equal(cli(sb, ['sync', '--yes']).code, 0);
+  write(path.join(origin, 'layers', 'base', 'skills', 'new-skill', 'SKILL.md'), '---\nname: new-skill\ndescription: New skill\n---\n# New\n');
+  syncCommit(origin);
+  extendsManifest(sb, [{ name: 'team', path: '../tc/layers/base', projects: '../tc/shared/projects', git: respell(origin) }]);
+  let r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /git pull --ff-only \(.*tc\)/);
+  assert.ok(teamSkillApplied(sb, 'new-skill'), r.out);
+  for (const args of [['sync', '--yes'], ['sync', '--projects', 'extends:team']]) {
+    sb = sandbox();
+    origin = teamOrigin(sb, null);
+    const entry = (git) => ({ name: 'team', path: '../tc/base', projects: '../tc/projects', git, optional: true });
+    extendsManifest(sb, [entry(origin)]);
+    assert.equal(cli(sb, args).code, 0);
+    extendsManifest(sb, [entry(respell(origin))]);
+    r = cli(sb, args);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(!fs.existsSync(path.join(sb.root, 'tc', 'base')), r.out);
+  }
+  sb = sandbox();
+  teamOrigin(sb, 'layers/base');
+  extendsManifest(sb, [{ name: 'team', path: '../tc/layers/base', git: './team-origin' }]);
+  assert.equal(cli(sb, ['sync', '--yes']).code, 0);
+  r = cli(sb, ['sync', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /git pull --ff-only \(.*tc\)/);
+});
+
+test('#19o extends path + git: a repository whose top belongs in a folder that is not empty is refused, not cloned inside "path"', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  write(path.join(sb.root, 'team', 'other.txt'), 'x');
+  extendsManifest(sb, [{ name: 'team', path: '../team/base', git: teamOrigin(sb, 'base') }]);
+  for (const run of [1, 2]) {
+    const r = cli(sb, ['sync', '--yes']);
+    assert.equal(r.code, 1, `run ${run}: ${r.out}`);
+    assert.match(r.out, /is not empty/, r.out);
+    assert.ok(!fs.existsSync(path.join(sb.root, 'team', 'base')), r.out);
+    assert.deepEqual(fs.readdirSync(path.join(sb.root, 'team')), ['other.txt'], r.out);
+  }
+});
+
+test('#19p extends path + git: an empty folder made beforehand that another process has open still takes the clone', { skip: !HAS_GIT || process.platform !== 'win32' }, () => {
+  const sb = sandbox();
+  const clone = path.join(sb.root, 'team-clone');
+  fs.mkdirSync(clone);
+  extendsManifest(sb, [{ name: 'team', path: '../team-clone/base', git: teamOrigin(sb, 'base') }]);
+  const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd: clone, stdio: 'ignore' });
+  try {
+    const r = cli(sb, ['sync', '--yes']);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(fs.existsSync(path.join(clone, '.git')), r.out);
+    assert.ok(teamSkillApplied(sb), r.out);
+  } finally {
+    holder.kill();
+  }
+});
+
+test('#19q extends path + git: a team checkout that is a git worktree is never cloned into again', { skip: !HAS_GIT }, () => {
+  const sb = sandbox();
+  const origin = teamOrigin(sb, null);
+  const repository = path.join(sb.root, 'team-repo');
+  const worktree = path.join(sb.root, 'tc');
+  syncGit(['clone', '-q', origin, repository]);
+  syncGit(['-C', repository, 'worktree', 'add', '-q', '-b', 'work', worktree]);
+  extendsManifest(sb, [{ name: 'team', path: '../tc/base', projects: '../tc/projects', git: origin, optional: true }]);
+  for (const args of [['sync', '--yes'], ['sync', '--projects', 'extends:team']]) {
+    const r = cli(sb, args);
+    assert.ok(!fs.existsSync(path.join(worktree, 'base')), r.out);
+    assert.doesNotMatch(r.out, /git clone/, r.out);
+  }
+});
+
 function syncGit(args) {
   const r = spawnSync('git', args, { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);

@@ -251,7 +251,7 @@ export function loadUserLayers(ctx, manifest, onMissing) {
         onMissing(`extends layer "${e.name}" not found at ${e.dir}; skipped`);
         continue;
       }
-      throw new Error(`extends layer "${e.name}" not found at ${e.dir}${e.git ? ` (clone ${e.git} there, or run "agent-layers sync")` : ''}`);
+      throw new Error(`extends layer "${e.name}" not found at ${e.dir}${e.git ? ` (run "agent-layers sync" to clone ${e.git}; if it is already cloned, check "path")` : ''}`);
     }
     layers.push(loadLayer(e.dir, e.name, ctx.os));
   }
