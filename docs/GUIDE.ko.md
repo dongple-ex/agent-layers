@@ -587,6 +587,33 @@ agent-layers workflow report <run-id>
 
 ⚠️ `--force` 삭제는 가져오지 않은 변경까지 지웁니다. 지운 코드는 복구할 수 없습니다.
 
+### 터미널에서 실행 보기
+
+`agent-layers board`는 workflow 실행을 터미널에 그려 보여 줍니다. 저장된 기록을 읽기만 하며 실행을 바꾸지 않습니다.
+
+```sh
+agent-layers board
+agent-layers board <run-id> --private
+agent-layers board --once
+```
+
+- 단계는 plan, prepare, code, check, review, audit입니다. 단계마다 상태, 걸린 시간, 다시 한 횟수(`loop`)가 나옵니다.
+- 위·아래 키로 실행을 고르고, Enter로 도구 호출까지 나오는 상세 화면을 엽니다. 왼쪽·오른쪽 키는 탭을 바꾸고, Esc는 돌아가고, `q`는 끝냅니다.
+- 기본 화면에는 도구 종류, 성공 여부, 시간만 나옵니다. `--private`을 붙이면 도구 이름과, 비밀값처럼 보이는 부분을 가린 명령·파일 이름, 마지막 오류가 나옵니다. 모든 비밀값을 가린다고 보장하지 않으므로 화면을 공유할 때는 붙이지 않습니다.
+- `--once`는 한 번 출력하고 끝내고, `--json`은 같은 내용을 JSON으로 출력합니다. 최근 실행 20건을 보여 주며 `--limit <n>`으로 바꿉니다.
+- `no tool records`는 도구를 쓰지 않았거나 기록이 없다는 뜻입니다. 둘은 구분되지 않습니다.
+- 정책에 `worktreeRoot`를 처음 쓸 때는 `--worktree-root <폴더>`를 붙여야 그 폴더의 계획 중 상태가 보입니다.
+- 중단과 재개 버튼은 없습니다. 상세 화면에 나오는 명령을 복사해서 실행합니다.
+- `PLAN FAILED`는 보드를 켜 둔 동안 실패한 계획에만 나옵니다. 계획 프로세스가 강제로 끝나면 폴더가 남아 계속 `PLANNING`으로 보이며, 30분이 지나면 확인하라는 표시가 붙습니다.
+
+도구 호출을 기록하려면 hook 설정을 정책에 넣습니다. 지금은 Claude Code만 지원합니다.
+
+1. `agent-layers board hook`을 실행합니다. 설정 파일을 `~/.agent-layers/board/`에 만들고, 정책에 넣을 두 항목을 출력합니다. 사용자의 Claude Code 설정은 바꾸지 않습니다.
+2. 출력된 `"--settings", "<파일>"`을 정책에서 Claude Code를 실행하는 `args`마다 넣습니다. 이미 `--settings`가 있으면 그 설정 파일에 hook을 합칩니다.
+3. 새 계획을 만듭니다. 이미 만든 계획은 예전 정책을 그대로 씁니다.
+
+hook은 도구 이름, 시각, 가린 요약을 `~/.agent-layers/board/tools/`에 남기고, 도구가 출력한 내용은 남기지 않습니다. 이 기록은 자동으로 지워지지 않습니다. hook 기록이 없는 실행은 Claude Code가 이 PC에 남긴 세션 기록에서 읽습니다. 세션 기록은 Claude Code의 내부 형식이라 버전이 바뀌면 읽지 못할 수 있습니다.
+
 ### 보장하지 않는 범위
 
 `workflow report`가 출력하는 `not guaranteed` 목록과 같은 내용입니다.
@@ -774,6 +801,8 @@ npm install --global agent-layers
 | workflow (preview) | `agent-layers workflow report <run-id>` | 검사 결과, 산출물, 남은 단계, 보장하지 않는 범위를 보여 줍니다 | 예 |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | 멈춘 실행을 이어 갑니다 | 아니요 |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | 진행 중인 실행에 중단을 요청하고 결과를 기다립니다 | 아니요 |
+| workflow (preview) | `agent-layers board [run-id]` | 실행의 단계와 도구 호출을 터미널에 보여 줍니다 | 예 |
+| workflow (preview) | `agent-layers board hook` | 도구 호출을 기록하는 Claude Code 설정 파일을 만듭니다 | 아니요 |
 
 여러 명령에서 함께 쓰는 옵션입니다.
 

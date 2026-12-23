@@ -30,7 +30,7 @@ const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 const TEMPLATE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'init');
 const PERSONA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'persona');
 
-const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select']);
+const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select', 'private', 'once']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -1354,6 +1354,10 @@ Workflow (preview: runs the AI CLI named in the policy file; stop a run with Ctr
   workflow validate <run-id> [--json]  check a stored run's plan, policy and records
   workflow status <run-id> [--json]    show step states, attempts and budget use
   workflow report <run-id> [--json]    show check results, artifacts and remaining steps
+  board [run-id] [--private] [--once] [--json] [--limit <n>] [--worktree-root <dir>]
+                                       watch workflow runs in this terminal; names, commands and paths stay hidden
+                                       without --private; --once prints one view and exits
+  board hook [--json]                  write a Claude Code settings file that records tool calls for the board
 
 Options
   --source <dir>   setup repository (default from ~/.agent-layers/config.jsonc)
@@ -1415,6 +1419,10 @@ export async function main(argv) {
       return cmdUninstall(ctx, flags);
     case 'workflow':
       return workflowCommand(ctx, flags, positional, { confirm });
+    case 'board': {
+      const { boardCommand } = await import('./board/cli.js');
+      return boardCommand(ctx, flags, positional);
+    }
     default:
       error(`unknown command "${cmd}". Run "agent-layers help".`);
       return 2;

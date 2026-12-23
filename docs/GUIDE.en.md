@@ -587,6 +587,33 @@ The comments in the example file explain `setup`, `baseline`, `inputs` and `fail
 
 ⚠️ `--force` also deletes changes you did not take, and the deleted code cannot be recovered.
 
+### Watching runs in the terminal
+
+`agent-layers board` draws workflow runs in the terminal. It only reads the stored records and does not change a run.
+
+```sh
+agent-layers board
+agent-layers board <run-id> --private
+agent-layers board --once
+```
+
+- The stations are plan, prepare, code, check, review and audit. Each shows its state, the time spent and how often it was done again (`loop`).
+- Up and down select a run, and Enter opens its details with the tool calls. Left and right change the tab, Esc goes back and `q` quits.
+- By default only the kind of each tool, its result and its time are shown. `--private` adds tool names, commands and file names with secret-looking parts masked, and the last error. Masking does not promise to catch every secret, so leave it off when you share the screen.
+- `--once` prints one view and exits, and `--json` prints the same as JSON. The latest 20 runs are shown; change that with `--limit <n>`.
+- `no tool records` means the call used no tools or they were not recorded; the board cannot tell which.
+- The first time a policy uses `worktreeRoot`, add `--worktree-root <dir>` to see planning in that folder.
+- There are no stop or resume buttons. Copy the commands shown in the details.
+- `PLAN FAILED` is shown only for a plan that failed while the board was open. If the planning process is killed, its folder stays and it keeps showing `PLANNING`; after 30 minutes the board asks you to check it.
+
+To record tool calls, put the hook settings in the policy. Only Claude Code is supported for now.
+
+1. Run `agent-layers board hook`. It writes a settings file under `~/.agent-layers/board/` and prints the two items to add. Your own Claude Code settings are not changed.
+2. Add the printed `"--settings", "<file>"` to every `args` in the policy that runs Claude Code. If there is a `--settings` already, merge the hooks into that settings file.
+3. Make a new plan. A stored plan keeps its old policy.
+
+The hook stores tool names, times and masked summaries under `~/.agent-layers/board/tools/`, not what a tool printed. These records are not removed automatically. For a run without hook records, the board reads the session logs Claude Code keeps on this PC. Those logs are an internal format of Claude Code, so a new version may make them unreadable.
+
 ### What is not guaranteed
 
 This is the same as the `not guaranteed` list printed by `workflow report`.
@@ -774,6 +801,8 @@ Commands marked "yes" in the read-only column write nothing and can be run at an
 | workflow (preview) | `agent-layers workflow report <run-id>` | Shows check results, artifacts, remaining steps and what is not guaranteed | yes |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | Continues a stopped run | no |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | Asks a running run to stop and waits for the result | no |
+| workflow (preview) | `agent-layers board [run-id]` | Shows the stations and tool calls of runs in the terminal | yes |
+| workflow (preview) | `agent-layers board hook` | Writes a Claude Code settings file that records tool calls | no |
 
 Options shared by many commands:
 
