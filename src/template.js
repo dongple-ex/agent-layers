@@ -7,7 +7,7 @@ export class TemplateError extends Error {}
 function lookup(vars, name) {
   let cur = vars;
   for (const part of name.split('.')) {
-    if (cur === null || cur === undefined || typeof cur !== 'object' || !(part in cur)) {
+    if (cur === null || cur === undefined || typeof cur !== 'object' || !Object.hasOwn(cur, part)) {
       return undefined;
     }
     cur = cur[part];

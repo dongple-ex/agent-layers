@@ -433,7 +433,7 @@ function assignDotted(target, parts, value, parser, context) {
   let cur = target;
   for (let k = 0; k < parts.length - 1; k += 1) {
     const p = parts[k];
-    if (cur[p] === undefined) {
+    if (!Object.hasOwn(cur, p)) {
       cur[p] = mark({}, context === 'inline' ? 'inline' : 'dotted');
     } else if (!isTable(cur[p])) {
       parser.fail(`key '${parts.slice(0, k + 1).join('.')}' is already defined as a value`);
@@ -454,7 +454,7 @@ function navigateTable(root, parts, parser) {
   for (let k = 0; k < parts.length; k += 1) {
     const p = parts[k];
     const isLast = k === parts.length - 1;
-    let next = cur[p];
+    let next = Object.hasOwn(cur, p) ? cur[p] : undefined;
     if (next === undefined) {
       next = mark({}, isLast ? 'explicit' : 'implicit');
       cur[p] = next;
@@ -516,7 +516,7 @@ export function parseToml(text) {
           parent = navigateTableLoose(root, parts.slice(0, -1), p);
         }
         const last = parts[parts.length - 1];
-        if (parent[last] === undefined) {
+        if (!Object.hasOwn(parent, last)) {
           parent[last] = [];
         } else if (!Array.isArray(parent[last])) {
           p.fail(`[[${parts.join('.')}]] conflicts with an existing key`);
@@ -566,7 +566,7 @@ function navigateTableLoose(root, parts, parser) {
   let cur = root;
   for (let k = 0; k < parts.length; k += 1) {
     const p = parts[k];
-    let next = cur[p];
+    let next = Object.hasOwn(cur, p) ? cur[p] : undefined;
     if (next === undefined) {
       next = mark({}, 'implicit');
       cur[p] = next;
@@ -751,7 +751,7 @@ export class TomlDocument {
   getValue(fullPath) {
     let cur = this.plain;
     for (const p of fullPath) {
-      if (cur === null || typeof cur !== 'object' || Array.isArray(cur) || !(p in cur)) {
+      if (cur === null || typeof cur !== 'object' || Array.isArray(cur) || !Object.hasOwn(cur, p)) {
         return undefined;
       }
       cur = cur[p];
@@ -866,7 +866,7 @@ export class TomlDocument {
     const parentKv = parent.length ? this.findKv(parent) : null;
     if (parentKv) {
       const existing = this.getValue(parent);
-      if (existing && typeof existing === 'object' && !Array.isArray(existing) && leaf in existing) {
+      if (existing && typeof existing === 'object' && !Array.isArray(existing) && Object.hasOwn(existing, leaf)) {
         const next = { ...existing };
         delete next[leaf];
         this.set(parent, next);
