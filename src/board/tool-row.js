@@ -8,7 +8,7 @@ const SECRET_OPTION = /(--?[a-z-]*(?:password|passwd|token|secret|api-?key|crede
 const SUMMARY_FIELDS = ['command', 'file_path', 'notebook_path', 'pattern', 'path', 'url', 'description'];
 const MAX_SUMMARY = 200;
 const MAX_SOURCE = 4000;
-const PHASES = { PreToolUse: 'start', PostToolUse: 'ok', PostToolUseFailure: 'failed', SubagentStart: 'agent-start', SubagentStop: 'agent-stop', Stop: 'session-end' };
+const PHASES = { PreToolUse: 'start', PostToolUse: 'ok', PostToolUseFailure: 'failed', PostToolBatch: 'batch-end', SubagentStart: 'agent-start', SubagentStop: 'agent-stop', Stop: 'session-end' };
 
 export function runIdInPath(folder) {
   const m = RUN_ID_IN_PATH.exec(String(folder || ''));
@@ -56,6 +56,10 @@ export function hookRow(input, now) {
   }
   const row = { v: 1, at: new Date(now).toISOString(), runId: found.runId, root: normalizeRoot(found.root), phase, session: input.session_id ?? null, sub: input.agent_id ?? null };
   if (phase === 'session-end' || phase.startsWith('agent-')) {
+    return row;
+  }
+  if (phase === 'batch-end') {
+    row.ids = (Array.isArray(input.tool_calls) ? input.tool_calls : []).map((t) => t.tool_use_id);
     return row;
   }
   row.id = input.tool_use_id ?? null;

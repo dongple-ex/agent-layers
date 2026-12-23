@@ -38,6 +38,15 @@ function endTool(log, { id, at, failed, durationMs }) {
   tool.status = failed ? 'failed' : 'ok';
 }
 
+function endBatch(log, ids) {
+  for (const id of ids) {
+    const tool = log.tools.get(id);
+    if (tool && tool.status === 'running') {
+      tool.status = 'no-result';
+    }
+  }
+}
+
 export function applyHookRow(log, row) {
   const at = Date.parse(row.at);
   if (row.v !== 1 || Number.isNaN(at)) {
@@ -50,6 +59,8 @@ export function applyHookRow(log, row) {
     log.endedAt = at;
   } else if (row.phase === 'agent-start') {
     subAlias(log, row.sub);
+  } else if (row.phase === 'batch-end' && Array.isArray(row.ids)) {
+    endBatch(log, row.ids);
   } else if (row.phase === 'start' && row.id) {
     startTool(log, { id: row.id, name: row.tool, at, sub: row.sub, summary: row.summary ?? null });
   } else if ((row.phase === 'ok' || row.phase === 'failed') && row.id) {

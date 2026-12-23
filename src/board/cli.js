@@ -11,7 +11,7 @@ import { paintLine } from './text.js';
 import { detailView, laneView, sortLanes, summaryView } from './view.js';
 
 const OPTIONS = new Set(['private', 'once', 'json', 'limit', 'worktree-root', 'home', 'source', 'quiet', 'q']);
-const HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart', 'SubagentStop', 'Stop'];
+const HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'SubagentStart', 'SubagentStop', 'Stop'];
 const HOOK_SCRIPT = fileURLToPath(new URL('./tool-hook.js', import.meta.url));
 const PLAIN_WIDTH = 100;
 

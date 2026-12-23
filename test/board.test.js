@@ -210,6 +210,22 @@ test('hook rows become the tools of the call they ran in', () => {
   assert.deepEqual(detail.calls.map((c) => c.tools.map((t) => [t.kind, t.status, t.durationMs, t.sub])), [[['read', 'ok', 12, null], ['run', 'failed', 5, 'sub-1'], ['edit', 'no-result', null, null]], [['search', 'running', null, null]]]);
 });
 
+test('a tool without an end shows no-result once the tools of its response are done', () => {
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY.slice(0, 7)));
+  const start = (seconds, id, more = {}) => [seconds, 'PreToolUse', { tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'ls' }, ...more }];
+  const batch = (seconds, ids, more = {}) => [seconds, 'PostToolBatch', { tool_calls: ids.map((id) => ({ tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'INPUT-X' }, tool_response: 'OUTPUT-X' })), ...more }];
+  const states = (...inputs) => {
+    writeToolLog(ctx, RUN, inputs);
+    const { source } = laneOf(ctx, RUN, T0 + 9000);
+    return Object.fromEntries(source.timeline(RUN).calls.flatMap((c) => c.tools || []).map((t) => [t.id, t.status]));
+  };
+  assert.deepEqual(states(start(6, 'a'), start(7, 'b')), { a: 'running', b: 'running' });
+  assert.deepEqual(states(start(6, 'a'), start(6.1, 'b'), [6.2, 'PostToolUse', { tool_name: 'Bash', tool_use_id: 'b', duration_ms: 1 }], batch(6.3, ['a', 'b']), start(7, 'c')), { a: 'no-result', b: 'ok', c: 'running' });
+  assert.ok(!/INPUT-X|OUTPUT-X/.test(fs.readFileSync(path.join(toolLogDir(ctx), `${RUN}.jsonl`), 'utf8')));
+  assert.deepEqual(states(start(6, 'parent'), start(7, 'child', { agent_id: 'abc' }), batch(7.5, ['child'], { agent_id: 'abc' })), { parent: 'running', child: 'no-result' });
+});
+
 test('planner tools are joined to the run that starts right after them, and only when one fits', () => {
   const ctx = context();
   writeRun(ctx, RUN, eventsOf(STORY), { planning: [{ type: 'call.finished', role: 'planner', attempt: 1, exitCode: 0, elapsedMs: 40000, cost: 0.1 }] });
@@ -404,7 +420,7 @@ test('the command prints one view, finds a run by its first characters and rejec
     assert.equal(board(ctx, args).status, 2, args.join(' '));
   }
   const hook = JSON.parse(board(ctx, ['hook', '--json']).stdout);
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(hook.file, 'utf8')).hooks).length, 6);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(hook.file, 'utf8')).hooks).length, 7);
   assert.equal(hook.args[0], '--settings');
 });
 

@@ -602,6 +602,7 @@ agent-layers board --once
 - By default only the kind of each tool, its result and its time are shown. `--private` adds tool names, commands and file names with secret-looking parts masked, and the last error. Masking does not promise to catch every secret, so leave it off when you share the screen.
 - `--once` prints one view and exits, and `--json` prints the same as JSON. The latest 20 runs are shown; change that with `--limit <n>`.
 - `no tool records` means the call used no tools or they were not recorded; the board cannot tell which.
+- `no-result` on a tool means it has no end record, for example because it was refused. It appears once the other tools of the same AI response are done. A hook file made by an older version shows `running` until the AI call ends, so run `agent-layers board hook` again.
 - The first time a policy uses `worktreeRoot`, add `--worktree-root <dir>` to see planning in that folder.
 - There are no stop or resume buttons. Copy the commands shown in the details.
 - `PLAN FAILED` is shown only for a plan that failed while the board was open. If the planning process is killed, its folder stays and it keeps showing `PLANNING`; after 30 minutes the board asks you to check it.
