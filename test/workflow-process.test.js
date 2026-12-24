@@ -666,14 +666,14 @@ async function stillRunningAfter(pids, ms) {
   }
 }
 
-function windowsTree(t) {
+function windowsTree(t, { endsWithLeaf = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-layers-treekill-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   const leaf = path.join(dir, 'leaf.cjs');
   fs.writeFileSync(leaf, `console.log(JSON.stringify({ pid: process.pid })); ${SLEEP};`);
   const cmd = path.join(process.env.SystemRoot, 'System32', 'cmd.exe');
   const line = `""${process.execPath}" "${leaf}""`;
-  return `const c = require('node:child_process').spawn(${JSON.stringify(cmd)}, ['/d', '/s', '/c', ${JSON.stringify(line)}], { stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true, shell: false, windowsVerbatimArguments: true }); console.log(JSON.stringify({ pid: c.pid })); c.on('exit', (code) => process.exit(code ?? 1)); ${SLEEP};`;
+  return `const c = require('node:child_process').spawn(${JSON.stringify(cmd)}, ['/d', '/s', '${endsWithLeaf ? '/c' : '/k'}', ${JSON.stringify(line)}], { stdio: ['pipe', 'inherit', 'ignore'], windowsHide: true, shell: false, windowsVerbatimArguments: true }); console.log(JSON.stringify({ pid: c.pid })); ${endsWithLeaf ? "c.on('exit', (code) => process.exit(code ?? 1));" : ''} ${SLEEP};`;
 }
 
 test('workflow process: on Windows a cancel ends the child, the cmd.exe under it and the grandchild', { skip: WINDOWS_ONLY, ...HANG_LIMIT }, async (t) => {
@@ -710,6 +710,33 @@ test('workflow process: on Windows a timeout ends the grandchild too', { skip: W
   assert.deepEqual(await stillRunningAfter([r.owner.pid, ...pids], 5000), []);
   assert.equal(r.tree.confirmed, false);
   assert.deepEqual(r.tree.signalErrors, []);
+});
+
+test('workflow process: on Windows a tree that ends by itself once the grandchild is gone leaves nothing running', { skip: WINDOWS_ONLY, ...HANG_LIMIT }, async (t) => {
+  const pids = [];
+  killAll(t, pids);
+  const abort = new AbortController();
+  const r = await node(windowsTree(t, { endsWithLeaf: true }), {
+    signal: abort.signal,
+    graceMs: 2000,
+    drainMs: 500,
+    onSpawn: endsWithTest(t),
+    onEvent: (e) => {
+      pids.push(e.pid);
+      if (pids.length === 2) {
+        abort.abort();
+      }
+    },
+  });
+  assert.equal(pids.length, 2);
+  assert.equal(r.cancelled, true);
+  assert.deepEqual(await stillRunningAfter([r.owner.pid, ...pids], 5000), []);
+  assert.equal(r.tree.confirmed, false);
+  assert.ok(r.tree.signalErrors.length <= 1);
+  for (const e of r.tree.signalErrors) {
+    assert.equal(e.target, r.owner.pid);
+    assert.match(e.code, /^exit-(128|255)$/);
+  }
 });
 
 test('workflow process: on Windows without SystemRoot the direct child is ended and the reason is recorded', { skip: WINDOWS_ONLY, ...HANG_LIMIT }, async (t) => {
