@@ -94,7 +94,7 @@ export async function boardCommand(ctx, flags, positional) {
     source.want(id);
     source.poll();
   }
-  const color = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
+  const color = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb' && process.stdout.getColorDepth();
   const now = Date.now();
   if (!flags.once && !flags.json && process.stdin.isTTY && process.stdout.isTTY) {
     return runScreen(source, { isPrivate, open: id, color });
@@ -114,7 +114,7 @@ export async function boardCommand(ctx, flags, positional) {
   let lines;
   if (item) {
     const detail = detailView(item, source.timeline(id), { now, isPrivate });
-    lines = [...detailHead(detail, { width, frame: 0 }), ...timelineLines(detail)];
+    lines = [...detailHead(detail, { width, frame: 0, buddy: color >= 8 }), ...timelineLines(detail)];
   } else {
     lines = [...headerLines(summaryView(lanes), { now, isPrivate }), ...lanes.flatMap((lane) => laneBlock(lane, { width, selected: false, frame: 0 }))];
     if (lanes.length === 0) {

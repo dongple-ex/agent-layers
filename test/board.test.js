@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { buddyLines, makerOf } from '../src/board/buddy.js';
 import { hookSettings } from '../src/board/cli.js';
 import { applyEvent, newLane } from '../src/board/reduce.js';
 import { listFrame, newUi, pressKey, runScreen } from '../src/board/screen.js';
@@ -353,6 +354,64 @@ test('of several finished plans the latest is joined, unless they overlap', () =
   assert.equal(pick(old, last), last);
   assert.equal(pick(old, last, crossing), null);
   assert.equal(pick(log(10000, 30000)), null);
+});
+
+test('the character follows the model maker, and the command only when no model tells', () => {
+  const made = [
+    [{ command: 'C:\\bin\\claude.exe', args: ['-p'], model: 'claude-haiku-5-5' }, 'claude'],
+    [{ command: 'node', args: ['C:\\npm\\codex.js', 'exec'], model: '' }, 'codex'],
+    [{ command: 'agy.exe', model: 'claude-opus-5-6' }, 'claude'],
+    [{ command: '/usr/bin/grok' }, 'grok'],
+    [{ command: 'agy.exe', model: 'gemini-4-neon-high' }, 'gemini'],
+    [{ command: 'node', args: ['C:/claude/my-ai.mjs'] }, 'ai'],
+    [undefined, 'ai'],
+  ];
+  for (const [agent, maker] of made) {
+    assert.equal(makerOf(agent), maker, JSON.stringify(agent));
+  }
+});
+
+test('the character stands at the working station and shows the tool in use', () => {
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY.slice(0, 7)), { policy: { agents: { 'AGENT-NAME-X': { command: 'codex', model: 'gpt-6.2-sol' } } } });
+  const actor = () => laneView(laneOf(ctx, RUN, T0 + 9000).item, { now: T0 + 9000 }).actor;
+  assert.deepEqual(actor(), { station: 'code', maker: 'codex', action: 'work' });
+  const start = [6, 'PreToolUse', { tool_name: 'Edit', tool_use_id: 't1', tool_input: {} }];
+  writeToolLog(ctx, RUN, [start]);
+  assert.equal(actor().action, 'edit');
+  writeToolLog(ctx, RUN, [start, [7, 'PostToolUse', { tool_name: 'Edit', tool_use_id: 't1' }]]);
+  assert.equal(actor().action, 'think');
+  const command = [7.1, 'PreToolUse', { tool_name: 'Bash', tool_use_id: 't2', tool_input: {} }];
+  const read = [[7.2, 'PreToolUse', { tool_name: 'Read', tool_use_id: 't3', tool_input: {} }], [7.3, 'PostToolUse', { tool_name: 'Read', tool_use_id: 't3' }]];
+  writeToolLog(ctx, RUN, [command, ...read]);
+  assert.equal(actor().action, 'run');
+  writeRun(ctx, RUN, eventsOf(STORY.slice(0, 10)));
+  assert.deepEqual(actor(), { station: 'check', maker: 'bot', action: 'check' });
+  writeRun(ctx, RUN, eventsOf([...STORY, [30, 'run.blocked', { reason: 'timeout' }, { status: 'BLOCKED', stopReason: 'timeout' }]]));
+  assert.deepEqual([actor().station, actor().action], ['code', 'stop']);
+});
+
+test('the character fits every width and station, moves, and is left out without colors or room', () => {
+  const lane = laneView({ kind: 'plan', id: PLAN, status: 'PLANNING', startedAt: T0, endedAt: null, alerts: [] }, { now: T0 });
+  for (const width of [70, 79, 119]) {
+    for (const station of ['plan', 'prepare', 'code', 'check', 'review', 'audit']) {
+      for (const action of ['read', 'run', 'delegate', 'done', 'stop', 'ready']) {
+        const lines = laneBlock({ ...lane, actor: { station, maker: 'gemini', action } }, { width, selected: true, frame: 1, buddy: true });
+        assert.ok(lines.every((l) => textWidth(l.map(([t]) => t).join('')) <= width), `${width} ${station} ${action}`);
+      }
+    }
+  }
+  const draw = (frame) => JSON.stringify(buddyLines({ station: 'plan', maker: 'claude', action: 'edit' }, { width: 79, left: 4, frame }));
+  assert.notEqual(draw(0), draw(1));
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY));
+  const source = createSource(ctx);
+  source.poll(T0 + 30000);
+  const text = (height, buddy) => listFrame(source, newUi(), { width: 79, height, now: T0 + 30000, isPrivate: false, buddy }).lines.flat().map(([t]) => t).join('');
+  assert.match(text(24, true), /[\u2580\u2588]/);
+  assert.doesNotMatch(text(23, true) + text(24, false), /[\u2580\u2588]/);
+  assert.match(paintLine([['x', { fg: '#ffffff', bg: '#000000' }]], 5, 24), /38;2;255;255;255;48;2;0;0;0m/);
+  assert.match(paintLine([['x', { fg: '#ffffff' }]], 5, 8), /38;5;231m/);
 });
 
 test('keys move between tabs, runs and details', () => {

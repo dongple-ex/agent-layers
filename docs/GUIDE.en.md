@@ -598,8 +598,9 @@ agent-layers board --once
 ```
 
 - The stations are plan, prepare, code, check, review and audit. Each shows its state, the time spent and how often it was done again (`loop`).
+- A small character stands at the current station of the selected run and shows what it is doing. Its shape and color follow the maker of the model in the policy (Claude, Codex, Grok, Gemini); `Checkbot` stands for setup and checks, which use no AI. While a plan is being made it is `AI` until the first tool record, because the policy cannot be read yet. What it does with tools is shown only with the tool records below. It needs a terminal with 256 colors, 70 columns and 24 rows (30 rows in the details).
 - Up and down select a run, and Enter opens its details with the tool calls. Left and right change the tab, Esc goes back and `q` quits.
-- By default only the kind of each tool, its result and its time are shown. `--private` adds tool names, commands and file names with secret-looking parts masked, and the last error. Masking does not promise to catch every secret, so leave it off when you share the screen.
+- By default only the maker of the AI and the kind of each tool, its result and its time are shown. `--private` adds tool names, commands and file names with secret-looking parts masked, and the last error. Masking does not promise to catch every secret, so leave it off when you share the screen.
 - `--once` prints one view and exits, and `--json` prints the same as JSON. The latest 20 runs are shown; change that with `--limit <n>`.
 - `no tool records` means the call used no tools or they were not recorded; the board cannot tell which.
 - `no-result` on a tool means it has no end record, for example because it was refused. It appears once the other tools of the same AI response are done. A hook file made by an older version shows `running` until the AI call ends, so run `agent-layers board hook` again.

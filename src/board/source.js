@@ -3,6 +3,7 @@ import path from 'node:path';
 import { lockIsStale, RUN_ID_RE, workflowsDir } from '../workflow/store.js';
 import { DEFAULT_LIMITS } from '../workflow/schema.js';
 import { applyEvent, applyPlanning, newLane } from './reduce.js';
+import { makerOf } from './buddy.js';
 import { ENDED, RULES } from './rules.js';
 import { newTail, readNewLines } from './tail.js';
 import { attachTools, listSessionFolders, newToolLog, pickPlanLog, readHookLog, readSessionLogs } from './tools.js';
@@ -68,6 +69,8 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
       lane: newLane(id),
       damaged: false,
       worktreeRoot: policy.worktreeRoot ?? defaultRoot,
+      makers: new Map(Object.entries(policy.agents || {}).map(([name, agent]) => [name, makerOf(agent)])),
+      defaultMaker: makerOf(policy.provider),
       callLimitMs: (policy.limits?.stepTimeoutSeconds ?? DEFAULT_LIMITS.stepTimeoutSeconds) * 1000,
     });
   }
@@ -248,6 +251,11 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
     return hook ? [...hook.log.tools.values()].pop() || null : null;
   }
 
+  function openTool(id) {
+    const hook = hookLogs.get(id);
+    return hook ? [...hook.log.tools.values()].filter((t) => t.status === 'running').pop() || null : null;
+  }
+
   function lanes(now = Date.now()) {
     const runs = [...entries.values()].filter((e) => e.lane.createdAt !== null || e.damaged).map((e) => {
       const { lane } = e;
@@ -266,11 +274,11 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
       if (running && call && call.endedAt === null && now - call.startedAt > e.callLimitMs * RULES.slowCallShare) {
         alerts.push('slow');
       }
-      return { kind: 'run', lane, alerts, lastTool: running ? lastTool(e.id) : null };
+      return { kind: 'run', lane, alerts, lastTool: running ? lastTool(e.id) : null, openTool: running ? openTool(e.id) : null, makerFor: (name) => e.makers.get(name) || e.defaultMaker };
     });
     const plans = [...planning.values()].map((p) => {
       const stale = p.goneAt === null && now - p.startedAt > RULES.planStaleMinutes * 60000;
-      return { kind: 'plan', id: p.id, startedAt: p.startedAt, endedAt: p.goneAt, status: p.failed ? 'PLAN FAILED' : 'PLANNING', alerts: stale ? ['check-planning'] : [], lastTool: p.goneAt === null ? lastTool(p.id) : null };
+      return { kind: 'plan', id: p.id, startedAt: p.startedAt, endedAt: p.goneAt, status: p.failed ? 'PLAN FAILED' : 'PLANNING', alerts: stale ? ['check-planning'] : [], lastTool: p.goneAt === null ? lastTool(p.id) : null, openTool: p.goneAt === null ? openTool(p.id) : null };
     });
     return [...plans, ...runs];
   }

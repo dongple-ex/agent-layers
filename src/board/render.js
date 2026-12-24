@@ -1,3 +1,4 @@
+import { buddyLines } from './buddy.js';
 import { STATIONS } from './rules.js';
 import { clock, duration, money, pad, wrapLine } from './text.js';
 
@@ -16,6 +17,7 @@ const WIRE = '\u2809\u2812\u2824\u2824\u2812\u2809';
 const STATUS_STYLE = { RUNNING: 'yellow', PLANNING: 'yellow', SUCCEEDED: 'green', PLANNED: 'cyan' };
 const ALERT_TEXT = { 'loop-risk': 'same failure repeats', slow: 'slow AI call', 'owner-lost': 'process is gone', 'check-planning': 'planning for over 30m, check it', unreadable: 'records cannot be read' };
 const TOOL_STYLE = { ok: 'green', failed: 'red', running: 'yellow', 'no-result': 'dim' };
+export const BUDDY_MIN_WIDTH = 70;
 const MIN_COLUMN = 11;
 const MAX_COLUMN = 18;
 
@@ -23,7 +25,7 @@ function columnWidth(width) {
   return Math.max(MIN_COLUMN, Math.min(MAX_COLUMN, Math.floor((width - 4) / STATIONS.length)));
 }
 
-export function lightLines(lane, width, frame) {
+export function lightLines(lane, width, frame, buddy = false) {
   const col = columnWidth(width);
   const wire = Array.from({ length: col * STATIONS.length }, (_, i) => WIRE[i % WIRE.length]).join('');
   const cells = (fn) => [['    ', null], ...STATIONS.map((name) => {
@@ -31,7 +33,9 @@ export function lightLines(lane, width, frame) {
     const [text, style] = fn(s, name);
     return [pad(text, col), style];
   })];
+  const { actor } = lane;
   return [
+    ...(buddy && actor && width >= BUDDY_MIN_WIDTH ? buddyLines(actor, { width, left: 4 + STATIONS.indexOf(actor.station) * col, frame }) : []),
     [['    ', null], [wire, 'dim']],
     cells((s) => [s.state === 'running' ? PULSE[frame % PULSE.length] : LOOK[s.state].bulb, LOOK[s.state].style]),
     cells((s, name) => [name, s.state === 'waiting' ? 'dim' : 'bold']),
@@ -69,12 +73,12 @@ function toolLabel(tool) {
   return { kind: tool.kind, detail };
 }
 
-export function laneBlock(lane, { width, selected, frame }) {
+export function laneBlock(lane, { width, selected, frame, buddy = false }) {
   const open = selected || lane.status === 'RUNNING' || lane.status === 'PLANNING';
   if (!open) {
     return wrapLine(headLine(lane, false, true), width);
   }
-  const lines = [...wrapLine(headLine(lane, selected, false), width), ...lightLines(lane, width, frame)];
+  const lines = [...wrapLine(headLine(lane, selected, false), width), ...lightLines(lane, width, frame, buddy && selected)];
   if (lane.lastTool) {
     const { kind, detail } = toolLabel(lane.lastTool);
     lines.push([['    last tool ', 'dim'], [kind, 'cyan'], [` ${lane.lastTool.status} at ${clock(lane.lastTool.at)} ${detail}`, null]]);
@@ -167,8 +171,8 @@ export function commandLines(lane) {
   return lines;
 }
 
-export function detailHead(detail, { width, frame }) {
-  const lines = [...wrapLine(headLine(detail, true, false), width), ...lightLines(detail, width, frame), []];
+export function detailHead(detail, { width, frame, buddy = false }) {
+  const lines = [...wrapLine(headLine(detail, true, false), width), ...lightLines(detail, width, frame, buddy), []];
   if (detail.lastError) {
     lines.push(...wrapLine([['  last error ', 'red'], [detail.lastError, null]], width));
   }

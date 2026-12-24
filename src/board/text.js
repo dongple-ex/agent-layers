@@ -8,6 +8,22 @@ export function clean(text) {
   return printable(String(text)).replace(/[\n\t]/g, ' ').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
 }
 
+function colorCode(hex, base, depth) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  if (depth >= 24) {
+    return `${base};2;${r};${g};${b}`;
+  }
+  const level = (v) => (v < 48 ? 0 : v < 115 ? 1 : Math.floor((v - 35) / 40));
+  return `${base};5;${16 + 36 * level(r) + 6 * level(g) + level(b)}`;
+}
+
+function styleCode(style, depth) {
+  if (typeof style === 'string') {
+    return CODES[style];
+  }
+  return [colorCode(style.fg, 38, depth), ...(style.bg ? [colorCode(style.bg, 48, depth)] : [])].join(';');
+}
+
 function charWidth(ch) {
   return ZERO.test(ch) ? 0 : WIDE.test(ch) ? 2 : 1;
 }
@@ -68,7 +84,7 @@ export function paintLine(segments, width, color) {
     if (text === '') {
       continue;
     }
-    out += color && style ? `\u001b[${CODES[style]}m${text}\u001b[0m` : text;
+    out += color && style ? `\u001b[${styleCode(style, color)}m${text}\u001b[0m` : text;
   }
   return out;
 }
