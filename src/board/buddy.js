@@ -53,22 +53,32 @@ const MAKERS = {
 const MODEL_MAKER = [[/^(claude|opus|sonnet|haiku|fable)/i, 'claude'], [/^(gpt|codex|o\d)/i, 'codex'], [/^grok/i, 'grok'], [/^gemini/i, 'gemini']];
 const COMMAND_MAKER = [[/^claude\b/i, 'claude'], [/^codex\b/i, 'codex'], [/^grok\b/i, 'grok'], [/^(gemini|agy)\b/i, 'gemini']];
 const PROPS = {
-  read: ['ppp.ppp', 'pwwpwwp', 'pwwpwwp', 'pwwpwwp', 'ppppppp'],
-  edit: ['.....rr', '....yyr', '...yyy.', '..yyy..', '.wyy...', '.gw....'],
-  search: ['.ggg...', 'giiig..', 'giiig..', '.ggg...', '....g..', '.....gg'],
-  run: ['ggggggg', 'gsssssg', 'gscsssg', 'gsscssg', 'gscsccg', 'ggggggg'],
   check: ['......a', '.....aa', 'a...aa.', 'aa.aa..', '.aaa...', '..a....'],
   stop: ['..aa...', '..aa...', '..aa...', '..aa...', '.......', '..aa...'],
 };
-const PROP_COLORS = { p: '#7aa2d6', w: '#f4ead9', r: '#e58a8a', y: '#e8c15a', g: '#aeb6c2', i: '#4f7ea8', s: '#14181f', c: '#7ee2a8', a: '#aeb6c2' };
+const PROP_COLORS = { y: '#ffd95a', m: '#4df0c6', t: '#27b8c0', g: '#aeb6c2', s: '#14181f', a: '#aeb6c2' };
+const EDIT_LETTERS = [
+  ['mmm', 'm..', 'mmm', 't..', 'ttt'],
+  ['mmy.', 'm..y', 'm..y', 't..t', 'ttt.'],
+  ['yyy', '.y.', '.y.', '.t.', 'ttt'],
+  ['yyy', '.y.', '.y.', '.t.', '.t.'],
+];
+const EDIT_TYPED = [0, 1, 2, 3, 4, 3, 2, 1];
+const EMPTY_CURSOR = ['ttt', 'tmt', 'tmt', 'tmt', 'tmt', 'tmt', 'ttt'];
+const READ_LINES = [16, 12, 16, 9];
+const LENS = ['.yyy.', 'y...y', 'y...y', 'y...y', '.yyy.'];
+const LENS_AT = [0, 3, 6, 9, 11, 9, 6, 3];
+const SEARCH_LINES = ['ttt.tt.tttt.ttt.tt', 'tt.tttt.tt.ttt.ttt'];
+const OUTPUT_LINES = [9, 5, 8, 3, 7, 4, 9, 6];
 const LOOKS = {
-  read: ['reading', 'read'], edit: ['editing', 'edit'], search: ['searching', 'search'], run: ['running a command', 'run'],
+  read: ['reading', null], edit: ['editing', null], search: ['searching', null], run: ['running a command', null],
   delegate: ['asking a helper', 'think'], other: ['using a tool', 'think'], think: ['thinking', 'think'], work: ['working', 'think'],
-  setup: ['setting up', 'run'], check: ['running checks', 'check'], done: ['all done', 'check'], stop: ['stopped', 'stop'], ready: ['ready', null],
+  setup: ['setting up', null], check: ['running checks', 'check'], done: ['all done', 'check'], stop: ['stopped', 'stop'], ready: ['ready', null],
 };
 const ACCENT = { done: '#56d364', stop: '#ff7b72' };
 const BODY_WIDTH = 15;
 const PROP_WIDTH = 7;
+const WIDE_WIDTH = 18;
 const GAP = 2;
 
 export function makerOf(agent) {
@@ -98,15 +108,74 @@ function bodyPixels(maker, action, frame) {
   return look.art.map((line, y) => [...(shut[y] || pose[y] || line)]);
 }
 
-function propPixels(action, frame) {
-  const name = LOOKS[action][1];
-  const rows = Array.from({ length: 12 }, () => Array(PROP_WIDTH).fill('.'));
-  if (name === null) {
+function blank(width) {
+  return Array.from({ length: 12 }, () => Array(width).fill('.'));
+}
+
+function readPixels(frame) {
+  const rows = blank(WIDE_WIDTH);
+  const at = frame % READ_LINES.length;
+  READ_LINES.forEach((length, i) => {
+    overlay(rows, [(i === at ? 'y' : i < at ? 'm' : 't').repeat(length)], 0, 3 + i * 2);
+  });
+  return rows;
+}
+
+function searchPixels(frame) {
+  const rows = blank(WIDE_WIDTH);
+  const at = LENS_AT[frame % LENS_AT.length];
+  SEARCH_LINES.forEach((line, i) => {
+    const seen = [...line].map((ch, x) => (ch === 't' && x > at && x < at + 4 ? 'm' : ch)).join('');
+    overlay(rows, [seen], 0, 4 + i * 2);
+  });
+  overlay(rows, LENS, at, 3);
+  overlay(rows, ['y.', '.y'], at + 4, 8);
+  return rows;
+}
+
+function runPixels(frame) {
+  const rows = blank(WIDE_WIDTH);
+  const edge = 'g'.repeat(WIDE_WIDTH);
+  overlay(rows, [edge, ...Array(7).fill(`g${'s'.repeat(WIDE_WIDTH - 2)}g`), edge], 0, 2);
+  overlay(rows, ['m.', '.m', 'm.'], 2, 4);
+  for (let i = 0; i < 3; i += 1) {
+    const length = OUTPUT_LINES[(frame + i) % OUTPUT_LINES.length];
+    overlay(rows, [i === 2 ? `${'m'.repeat(length)}y` : 't'.repeat(length)], 6, 4 + i * 2);
+  }
+  return rows;
+}
+
+function editPixels(frame) {
+  const rows = blank(WIDE_WIDTH);
+  const typed = EDIT_LETTERS.slice(0, EDIT_TYPED[frame % EDIT_TYPED.length]);
+  if (typed.length === 0) {
+    overlay(rows, EMPTY_CURSOR, 0, 3);
     return rows;
   }
-  const part = name === 'think' ? ['a..a..a'.slice(0, 1 + (frame % 3) * 3)] : PROPS[name];
-  const lift = ['read', 'edit', 'search'].includes(name) ? frame % 2 : 0;
-  overlay(rows, part, 0, (name === 'think' ? 5 : 3) + lift);
+  let x = 0;
+  for (const letter of typed) {
+    overlay(rows, letter, x, 4);
+    x += letter[0].length + 1;
+  }
+  overlay(rows, Array(7).fill('y'), x, 3);
+  return rows;
+}
+
+function propPixels(action, frame) {
+  const draw = { read: readPixels, edit: editPixels, search: searchPixels, run: runPixels, setup: runPixels }[action];
+  if (draw) {
+    return draw(frame);
+  }
+  const name = LOOKS[action][1];
+  if (name === 'think') {
+    const dots = blank(WIDE_WIDTH);
+    overlay(dots, ['a..a..a'.slice(0, 1 + (frame % 3) * 3)], 5, 5);
+    return dots;
+  }
+  const rows = blank(PROP_WIDTH);
+  if (name !== null) {
+    overlay(rows, PROPS[name], 0, 3);
+  }
   return rows;
 }
 
@@ -114,10 +183,12 @@ export function buddyLines(actor, { width, left, frame }) {
   const look = MAKERS[actor.maker];
   const [text] = LOOKS[actor.action];
   const textWidth = Math.max(look.name.length, text.length);
-  const flip = left + BODY_WIDTH + PROP_WIDTH + textWidth + GAP * 2 > width;
-  const x = Math.min(left, width - BODY_WIDTH);
   const body = bodyPixels(actor.maker, actor.action, frame);
   const prop = propPixels(actor.action, frame);
+  const sideWidth = GAP * 2 + prop[0].length + textWidth;
+  const overflows = left + BODY_WIDTH + sideWidth > width;
+  const flip = overflows && Math.min(left, width - BODY_WIDTH) >= sideWidth;
+  const x = Math.min(left, width - BODY_WIDTH - (flip ? 0 : sideWidth));
   const gap = Array(GAP).fill('.');
   const pixels = body.map((row, y) => (flip ? [...prop[y], ...gap, ...row] : [...row, ...gap, ...prop[y]]));
   const colors = { ...PROP_COLORS, a: ACCENT[actor.action] || PROP_COLORS.a, ...look.colors };
@@ -131,7 +202,7 @@ export function buddyLines(actor, { width, left, frame }) {
       return up ? ['\u2580', { fg: up, bg: down }] : down ? ['\u2584', { fg: down }] : [' ', null];
     });
     const label = { 2: [look.name, 'bold'], 4: [text, 'dim'] }[y] || ['', null];
-    const start = flip ? x - GAP * 2 - PROP_WIDTH - textWidth : x;
+    const start = flip ? x - sideWidth : x;
     lines.push(flip
       ? [[' '.repeat(start), null], [label[0].padStart(textWidth), label[1]], [' '.repeat(GAP), null], ...cells]
       : [[' '.repeat(start), null], ...cells, [' '.repeat(GAP), null], label]);

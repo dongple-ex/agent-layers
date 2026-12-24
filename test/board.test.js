@@ -395,14 +395,22 @@ test('the character fits every width and station, moves, and is left out without
   const lane = laneView({ kind: 'plan', id: PLAN, status: 'PLANNING', startedAt: T0, endedAt: null, alerts: [] }, { now: T0 });
   for (const width of [70, 79, 119]) {
     for (const station of ['plan', 'prepare', 'code', 'check', 'review', 'audit']) {
-      for (const action of ['read', 'run', 'delegate', 'done', 'stop', 'ready']) {
+      for (const action of ['read', 'edit', 'search', 'run', 'delegate', 'done', 'stop', 'ready']) {
         const lines = laneBlock({ ...lane, actor: { station, maker: 'gemini', action } }, { width, selected: true, frame: 1, buddy: true });
         assert.ok(lines.every((l) => textWidth(l.map(([t]) => t).join('')) <= width), `${width} ${station} ${action}`);
       }
     }
   }
-  const draw = (frame) => JSON.stringify(buddyLines({ station: 'plan', maker: 'claude', action: 'edit' }, { width: 79, left: 4, frame }));
-  assert.notEqual(draw(0), draw(1));
+  const prop = (action, frame) => JSON.stringify(buddyLines({ station: 'plan', maker: 'claude', action }, { width: 79, left: 4, frame }).map((l) => l.slice(17)));
+  for (const action of ['read', 'edit', 'search', 'run', 'think']) {
+    for (let frame = 0; frame < 24; frame += 1) {
+      assert.notEqual(prop(action, frame), prop(action, frame + 1), `${action} ${frame}`);
+    }
+  }
+  const yellow = (frame) => buddyLines({ station: 'plan', maker: 'claude', action: 'edit' }, { width: 79, left: 4, frame }).map((l) => l.map(([, s]) => (s?.fg === '#ffd95a' || s?.bg === '#ffd95a' ? 'y' : '.')).join('').lastIndexOf('y')).reduce((a, b) => Math.max(a, b));
+  const cursor = Array.from({ length: 9 }, (_, frame) => yellow(frame));
+  assert.ok(cursor[1] < cursor[2] && cursor[2] < cursor[3] && cursor[3] < cursor[4]);
+  assert.deepEqual(cursor.slice(5), [cursor[3], cursor[2], cursor[1], cursor[0]]);
   const ctx = context();
   writeRun(ctx, RUN, eventsOf(STORY));
   const source = createSource(ctx);
