@@ -9,6 +9,8 @@ const SUMMARY_FIELDS = ['command', 'file_path', 'notebook_path', 'pattern', 'pat
 const MAX_SUMMARY = 200;
 const MAX_SOURCE = 4000;
 const PHASES = { PreToolUse: 'start', PostToolUse: 'ok', PostToolUseFailure: 'failed', PostToolBatch: 'batch-end', SubagentStart: 'agent-start', SubagentStop: 'agent-stop', Stop: 'session-end' };
+const PATCH_START = '*** Begin Patch';
+const PATCH_FILE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm;
 
 export function runIdInPath(folder) {
   const m = RUN_ID_IN_PATH.exec(String(folder || ''));
@@ -48,13 +50,25 @@ export function toolSummary(input, options) {
   return masked.length > MAX_SUMMARY ? `${masked.slice(0, MAX_SUMMARY)}...` : masked;
 }
 
-export function hookRow(input, now) {
-  const phase = PHASES[input.hook_event_name];
+function codexInput({ tool_name: tool, tool_input: input }) {
+  const command = String(input?.command ?? '');
+  if (tool !== 'apply_patch' && !command.includes(PATCH_START)) {
+    return input;
+  }
+  return { path: [...command.matchAll(PATCH_FILE)].map((m) => m[1].trim()).join(', ') };
+}
+
+function phaseOf(event, ai) {
+  return ai === 'codex' && event === 'PostToolUse' ? 'ended' : PHASES[event];
+}
+
+export function hookRow(input, now, ai = 'claude') {
+  const phase = phaseOf(input.hook_event_name, ai);
   const found = runIdInPath(input.cwd);
   if (!phase || !found) {
     return null;
   }
-  const row = { v: 1, at: new Date(now).toISOString(), runId: found.runId, root: normalizeRoot(found.root), phase, session: input.session_id ?? null, sub: input.agent_id ?? null };
+  const row = { v: 1, at: new Date(now).toISOString(), runId: found.runId, root: normalizeRoot(found.root), ai, phase, session: input.session_id ?? null, sub: input.agent_id ?? null };
   if (phase === 'session-end' || phase.startsWith('agent-')) {
     return row;
   }
@@ -65,7 +79,7 @@ export function hookRow(input, now) {
   row.id = input.tool_use_id ?? null;
   row.tool = String(input.tool_name || '');
   if (phase === 'start') {
-    row.summary = toolSummary(input.tool_input, { worktree: `${found.root}/${found.runId}` });
+    row.summary = toolSummary(ai === 'codex' ? codexInput(input) : input.tool_input, { worktree: `${found.root}/${found.runId}` });
   } else {
     row.durationMs = Number.isFinite(input.duration_ms) ? input.duration_ms : null;
   }

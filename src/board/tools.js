@@ -6,7 +6,7 @@ import { normalizeRoot, toolSummary } from './tool-row.js';
 const CALL_SLACK_MS = 1000;
 
 export function newToolLog(source) {
-  return { source, tools: new Map(), subs: new Map(), firstAt: null, lastAt: null, endedAt: null, root: null, damaged: 0 };
+  return { source, ai: 'claude', tools: new Map(), subs: new Map(), firstAt: null, lastAt: null, endedAt: null, root: null, damaged: 0 };
 }
 
 function subAlias(log, id) {
@@ -28,14 +28,14 @@ function startTool(log, { id, name, at, sub, summary }) {
   log.tools.set(id, { id, name, summary, startedAt: at, endedAt: null, durationMs: null, status: 'running', sub: subAlias(log, sub) });
 }
 
-function endTool(log, { id, at, failed, durationMs }) {
+function endTool(log, { id, at, status, durationMs }) {
   const tool = log.tools.get(id);
   if (!tool) {
     return;
   }
   tool.endedAt = at;
   tool.durationMs = durationMs === null ? at - tool.startedAt : durationMs;
-  tool.status = failed ? 'failed' : 'ok';
+  tool.status = status;
 }
 
 function endBatch(log, ids) {
@@ -54,6 +54,7 @@ export function applyHookRow(log, row) {
     return;
   }
   log.root = row.root || log.root;
+  log.ai = row.ai === 'codex' ? 'codex' : 'claude';
   touch(log, at);
   if (row.phase === 'session-end') {
     log.endedAt = at;
@@ -63,8 +64,8 @@ export function applyHookRow(log, row) {
     endBatch(log, row.ids);
   } else if (row.phase === 'start' && row.id) {
     startTool(log, { id: row.id, name: row.tool, at, sub: row.sub, summary: row.summary ?? null });
-  } else if ((row.phase === 'ok' || row.phase === 'failed') && row.id) {
-    endTool(log, { id: row.id, at, failed: row.phase === 'failed', durationMs: row.durationMs ?? null });
+  } else if (['ok', 'failed', 'ended'].includes(row.phase) && row.id) {
+    endTool(log, { id: row.id, at, status: row.phase, durationMs: row.durationMs ?? null });
   }
 }
 
@@ -93,7 +94,7 @@ function applySessionRow(log, row, worktree) {
     if (block.type === 'tool_use') {
       startTool(log, { id: block.id, name: block.name, at, sub: row.isSidechain ? row.agentId || 'sidechain' : null, summary: toolSummary(block.input, { worktree }) });
     } else if (block.type === 'tool_result') {
-      endTool(log, { id: block.tool_use_id, at, failed: block.is_error === true, durationMs: null });
+      endTool(log, { id: block.tool_use_id, at, status: block.is_error === true ? 'failed' : 'ok', durationMs: null });
     }
   }
 }

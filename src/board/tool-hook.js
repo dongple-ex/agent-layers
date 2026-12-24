@@ -7,7 +7,7 @@ async function main() {
   for await (const chunk of process.stdin) {
     chunks.push(chunk);
   }
-  const row = hookRow(JSON.parse(Buffer.concat(chunks).toString('utf8')), Date.now());
+  const row = hookRow(JSON.parse(Buffer.concat(chunks).toString('utf8')), Date.now(), process.argv[3]);
   if (row === null) {
     return;
   }

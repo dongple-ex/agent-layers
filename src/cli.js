@@ -30,7 +30,7 @@ const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 const TEMPLATE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'init');
 const PERSONA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'persona');
 
-const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select', 'private', 'once']);
+const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select', 'private', 'once', 'open', 'no-board']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -1343,21 +1343,22 @@ Secrets (OS keychain: Windows Credential Manager, macOS Keychain, libsecret)
   exec [--env KEY=VALUE]... -- <command> [args]   run an MCP server with secrets injected
 
 Workflow (preview: runs the AI CLI named in the policy file; stop a run with Ctrl+C or workflow cancel)
-  workflow plan --goal-file <file> --config <file> [--path <repo>] [--yes] [--json]
+  workflow plan --goal-file <file> --config <file> [--path <repo>] [--yes] [--json] [--no-board]
                                        ask the AI CLI for a plan and store a new run
-  workflow run <run-id> [--path <repo>] [--yes] [--json]
-                                       run the plan in its own worktree
-  workflow resume <run-id> [--add-agent-calls <n>] [--add-seconds <n>] [--path <repo>] [--yes] [--json]
+  workflow run <run-id> [--path <repo>] [--yes] [--json] [--no-board]
+                                       run the plan in its own worktree; Claude Code and Codex tool calls are recorded
+                                       for the board unless --no-board is given (plan and resume too)
+  workflow resume <run-id> [--add-agent-calls <n>] [--add-seconds <n>] [--path <repo>] [--yes] [--json] [--no-board]
                                        continue a run stopped by a failed AI CLI call or an interruption;
                                        a run stopped at maxAgentCalls or runTimeoutSeconds needs the amount to add
   workflow cancel <run-id> [--json]    ask a running run to stop and wait for the result
   workflow validate <run-id> [--json]  check a stored run's plan, policy and records
   workflow status <run-id> [--json]    show step states, attempts and budget use
   workflow report <run-id> [--json]    show check results, artifacts and remaining steps
-  board [run-id] [--private] [--once] [--json] [--limit <n>] [--worktree-root <dir>]
+  board [run-id] [--private] [--once | --open] [--json] [--limit <n>] [--worktree-root <dir>]
                                        watch workflow runs in this terminal; names, commands and paths stay hidden
-                                       without --private; --once prints one view and exits
-  board hook [--json]                  write a Claude Code settings file that records tool calls for the board
+                                       without --private; --once prints one view and exits;
+                                       --open shows it in a new window (Windows)
 
 Options
   --source <dir>   setup repository (default from ~/.agent-layers/config.jsonc)
@@ -1417,8 +1418,10 @@ export async function main(argv) {
       return cmdReview(ctx, flags, positional);
     case 'uninstall':
       return cmdUninstall(ctx, flags);
-    case 'workflow':
-      return workflowCommand(ctx, flags, positional, { confirm });
+    case 'workflow': {
+      const { boardLink } = await import('./board/link.js');
+      return workflowCommand(ctx, flags, positional, { confirm, board: boardLink(ctx, flags) });
+    }
     case 'board': {
       const { boardCommand } = await import('./board/cli.js');
       return boardCommand(ctx, flags, positional);

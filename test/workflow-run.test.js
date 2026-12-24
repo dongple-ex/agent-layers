@@ -2043,3 +2043,25 @@ test('workflow plan: on Windows a short worktreeRoot lets a tracked path that is
   assert.deepEqual(s.keys(), ['planner:plan:1']);
   assert.equal(path.dirname(s.calls()[0].cwd), fs.realpathSync.native(root));
 });
+
+test('workflow run: the board commands are shown before the approval, on stderr only', (t) => {
+  const s = setup(t);
+  const plan = cli(s, ['plan', '--path', s.repo, '--goal-file', s.goalFile, '--config', s.policyFile, '--yes']);
+  assert.match(plan.stdout, /\nwatch: agent-layers board [0-9a-f-]{36}/);
+  const runId = /run ([0-9a-f-]{36}) planned/.exec(plan.stdout)[1];
+  const waiting = cli(s, ['run', runId, '--path', s.repo, '--json']);
+  assert.equal(waiting.code, 3);
+  assert.equal(waiting.stdout, '');
+  assert.ok(waiting.stderr.includes(`agent-layers board ${runId} --once --home `), waiting.stderr);
+  assert.doesNotMatch(waiting.stderr, /plugin-dir/);
+  const done = runCli(s, runId, '--no-board');
+  assert.equal(done.code, 0, done.stderr);
+  assert.equal(JSON.parse(done.stdout).runId, runId);
+});
+
+test('workflow plan: the error of a failed call is not pushed out by the hook lines Codex prints', (t) => {
+  const s = setup(t, { planner: { exit: 1, stderr: ['network down', ...Array(4).fill('hook: PreToolUse\nhook: PreToolUse Completed'), 'hook: Stop Failed'].join('\n') } });
+  const { stderr } = cli(s, ['plan', '--path', s.repo, '--goal-file', s.goalFile, '--config', s.policyFile, '--yes', '--no-board']);
+  assert.match(stderr, /network down\n {2}hook: Stop Failed/);
+  assert.doesNotMatch(stderr, /hook: PreToolUse/);
+});

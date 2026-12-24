@@ -26,6 +26,7 @@ const MAX_LOG_CHARS = 64 * 1024;
 const MAX_LISTED = 20;
 const MAX_CHANGED_FILES = 200;
 const STDERR_LINES_SHOWN = 5;
+const HOOK_PROGRESS = /^hook: \w+( Completed)?\s*$/;
 const CANCEL_POLL_MS = 500;
 const CANCEL_WAIT_MS = 30000;
 const CANCEL_WAIT_POLL_MS = 100;
@@ -111,6 +112,25 @@ function progress(flags, message) {
   }
 }
 
+function commandProfiles(policy, versions = null) {
+  if (policy.schemaVersion === 2) {
+    return Object.entries(policy.agents).map(([id, p]) => ({ command: p.command, argLists: [p.args], env: childEnv(p.env), version: async () => versions[id] }));
+  }
+  const { command, args, roleArgs, env } = policy.provider;
+  return [{ command, argLists: [args, ...Object.values(roleArgs)], env: childEnv(env), version: async () => versions ?? commandVersion(policy) }];
+}
+
+async function boardArgs(board, policy, versions, flags) {
+  if (!board) {
+    return undefined;
+  }
+  const { notes, callArgs } = await board.connect(commandProfiles(policy, versions));
+  for (const note of notes) {
+    progress(flags, note);
+  }
+  return callArgs;
+}
+
 function abortOnSignals(outer) {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -177,7 +197,7 @@ function checkRealProcesses(records) {
 }
 
 function warnFailure(kind, request, result) {
-  const shown = result.stderr.tail.trim().split('\n').slice(-STDERR_LINES_SHOWN).map((line) => printable(sanitizeEventData(line))).join('\n  ');
+  const shown = result.stderr.tail.trim().split('\n').filter((line) => !HOOK_PROGRESS.test(line)).slice(-STDERR_LINES_SHOWN).map((line) => printable(sanitizeEventData(line))).join('\n  ');
   warn(`the ${request.role} call: ${kind}${shown === '' ? '' : `\n  ${shown}`}`);
 }
 
@@ -336,11 +356,11 @@ async function prepareEnvironment({ provider, policy, worktree, count, facts, si
   }
 }
 
-async function planInTemporaryWorktree(ctx, repo, policy, goal, { signal, retryDelayMs, planningTrace, facts, flags }) {
+async function planInTemporaryWorktree(ctx, repo, policy, goal, { signal, retryDelayMs, planningTrace, facts, flags, callArgs }) {
   const worktree = newWorktree(ctx, repo, policy, facts);
   try {
     const before = sourceFingerprint(repo.root, { ownWorktree: worktree.name });
-    const provider = createProvider({ policy, cwd: worktree.path, signal, retryDelayMs, onDiagnostic: warnFailure, onCall: (data) => planningTrace?.push({ type: 'call.started', ...data }), onResult: (data) => planningTrace?.push({ type: 'call.finished', ...data }) });
+    const provider = createProvider({ policy, cwd: worktree.path, signal, retryDelayMs, onDiagnostic: warnFailure, onCall: (data) => planningTrace?.push({ type: 'call.started', ...data }), onResult: (data) => planningTrace?.push({ type: 'call.finished', ...data }), callArgs });
     const count = { calls: 0, ...(planningTrace ? { trace: planningTrace } : {}) };
     await prepareEnvironment({ provider, policy, worktree, count, facts, signal, flags });
     const planned = await planSteps(provider, policy, goal, count);
@@ -361,7 +381,7 @@ async function planInTemporaryWorktree(ctx, repo, policy, goal, { signal, retryD
   }
 }
 
-export async function cmdPlan(ctx, flags, { confirm, signal = null, retryDelayMs } = {}) {
+export async function cmdPlan(ctx, flags, { confirm, signal = null, retryDelayMs, board = null } = {}) {
   const goalText = readInputFile(flags['goal-file'], '--goal-file');
   let goal = goalText.trim();
   if (goal === '') {
@@ -393,17 +413,21 @@ export async function cmdPlan(ctx, flags, { confirm, signal = null, retryDelayMs
   }
   const facts = environmentFacts(ctx, repo, policy);
   showEnvironment(flags, facts);
+  for (const line of board ? board.describe(commandProfiles(policy)) : []) {
+    progress(flags, line);
+  }
   const repairs = environmentRepairLimit(policy.limits);
   const repairText = repairs > 0 ? `up to ${repairs} environment repairs by the coder command, each followed by the setup commands and checks again` : 'no environment repair, and planning stops before the planner';
   if (!(await confirm(`This runs the setup commands and checks once in a temporary worktree with your permissions, then calls an external AI CLI at most ${policy.limits.maxAgentCalls} times. If they do not give the results the policy expects: ${repairText}. Continue?`, flags))) {
     return EXIT_WAITING;
   }
   const providerFingerprint = await commandVersion(policy);
+  const callArgs = await boardArgs(board, policy, providerFingerprint, flags);
   const planningTrace = policy.schemaVersion === 2 ? [] : undefined;
   const abort = abortOnSignals(signal);
   let planned;
   try {
-    planned = await planInTemporaryWorktree(ctx, repo, policy, goal, { signal: abort.signal, retryDelayMs, planningTrace, facts, flags });
+    planned = await planInTemporaryWorktree(ctx, repo, policy, goal, { signal: abort.signal, retryDelayMs, planningTrace, facts, flags, callArgs });
   } catch (err) {
     if (planningTrace) {
       const folder = path.join(ctx.paths.stateDir, 'workflow-preparation');
@@ -440,7 +464,7 @@ export async function cmdPlan(ctx, flags, { confirm, signal = null, retryDelayMs
   });
   const steps = planned.plan.steps.map((s) => s.id);
   const view = { runId: run.runId, planHash: run.planHash, baseCommit: repo.baseCommit, steps, usedAgentCalls: planned.usedAgentCalls, planRepairs: planned.planRepairs, ...(policy.schemaVersion === 2 ? { assignments: readRun(ctx, run.runId).assignments } : {}) };
-  info(flags.json ? JSON.stringify(view, null, 2) : `run ${run.runId} planned with ${steps.length} step(s): ${steps.join(', ')}\nnext: agent-layers workflow run ${run.runId}`);
+  info(flags.json ? JSON.stringify(view, null, 2) : `run ${run.runId} planned with ${steps.length} step(s): ${steps.join(', ')}\nnext: agent-layers workflow run ${run.runId}${board ? `\n${board.next(run.runId)}` : ''}`);
   return 0;
 }
 
@@ -540,7 +564,7 @@ function resumeQuestion(extension) {
   return `Resume this run with ${parts.join(' and ')}?`;
 }
 
-function describeRun(flags, stored, repo, extension = null) {
+function describeRun(flags, stored, repo, extension = null, board = null) {
   const { provider, allowedWritePaths, protectedPaths, setup, checks, limits } = stored.policy;
   const notice = stored.state.preflightDone ? [] : ['  before any AI call, the setup commands run once in the worktree and the checks run once at the base commit; both use your permissions'];
   progress(flags, [
@@ -558,6 +582,7 @@ function describeRun(flags, stored, repo, extension = null) {
     ...notice,
     `  limits: ${limits.maxAgentCalls} agent calls, ${limits.runTimeoutSeconds}s of active time${blockedRulingLimit(limits) > 0 ? `, ${blockedRulingLimit(limits)} rulings on a blocked coder, each one agent call that runs as the planner` : ''}${scopeWideningLimit(limits) > 0 ? `, ${scopeWideningLimit(limits)} scope changes: an arbiter may let a stopped step change files that another step of this plan may change` : ''}`,
     ...extensionLine(stored, extension),
+    ...(board ? [...board.describe(commandProfiles(stored.policy)), ...board.watch(stored.runId)].map((line) => `  ${line}`) : []),
   ].join('\n'));
   if (repo.baseCommit !== stored.plan.baseCommit) {
     warn(`HEAD is ${repo.baseCommit}, but this plan was made at ${stored.plan.baseCommit}; the result patch may not apply to HEAD`);
@@ -862,12 +887,12 @@ function recordOutcome(handle, worktree, baseline, startDigest, repo) {
   }
 }
 
-export async function cmdRun(ctx, flags, runId, { confirm, resume = false, signal = null, retryDelayMs, checkProcesses = checkRealProcesses } = {}) {
+export async function cmdRun(ctx, flags, runId, { confirm, resume = false, signal = null, retryDelayMs, checkProcesses = checkRealProcesses, board = null } = {}) {
   const stored = readRun(ctx, runId);
   const repo = repository(flags);
   assertRunnable(stored, repo, resume);
   const asked = resume ? budgetExtension(stored, flags) : null;
-  describeRun(flags, stored, repo, asked);
+  describeRun(flags, stored, repo, asked, board);
   if (!(await confirm(resume ? resumeQuestion(asked) : 'Start this run?', flags))) {
     return EXIT_WAITING;
   }
@@ -884,8 +909,9 @@ export async function cmdRun(ctx, flags, runId, { confirm, resume = false, signa
     if (run.issues.length > 0) {
       throw Object.assign(new Error(`run ${runId} has damaged records: ${run.issues.join('; ')}`), { code: 'E_WORKFLOW_CORRUPT' });
     }
+    let versions = null;
     if (run.policy.schemaVersion === 2) {
-      const versions = await commandVersion(run.policy);
+      versions = await commandVersion(run.policy);
       for (const [id, version] of Object.entries(versions)) {
         if (run.plan.providerFingerprints[id] !== version) {
           warn(`agent ${id} CLI version changed since planning`);
@@ -893,6 +919,7 @@ export async function cmdRun(ctx, flags, runId, { confirm, resume = false, signa
       }
       commitRun(handle, 'agent.versions', { versions });
     }
+    const callArgs = await boardArgs(board, run.policy, versions, flags);
     worktree = openWorkspace(ctx, handle, run, repo);
     baseline = sourceFingerprint(repo.root, { ownWorktree: worktree.name });
     startDigest = startDigestOf(handle, run, baseline);
@@ -902,7 +929,7 @@ export async function cmdRun(ctx, flags, runId, { confirm, resume = false, signa
     }
     const logs = resume ? restoreLogs(handle) : new Map();
     const track = processTracker(handle);
-    const provider = createProvider({ policy: run.policy, cwd: worktree.path, signal: abort.signal, retryDelayMs, onDiagnostic: recordDiagnostic(handle), track, plan: run.plan, onCall: (data) => commitRun(handle, 'agent.input', data), onResult: (data) => commitRun(handle, 'agent.output', data) });
+    const provider = createProvider({ policy: run.policy, cwd: worktree.path, signal: abort.signal, retryDelayMs, onDiagnostic: recordDiagnostic(handle), track, plan: run.plan, onCall: (data) => commitRun(handle, 'agent.input', data), onResult: (data) => commitRun(handle, 'agent.output', data), callArgs });
     const extension = resume ? budgetExtension(run, flags) : null;
     if (extension) {
       commitRun(handle, 'budget.extended', { ...extension, stopReason: run.state.stopReason }, (n) => {

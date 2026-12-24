@@ -16,7 +16,7 @@ const PULSE = [' \u28be\u28ff\u2877', ' \u2810\u28ff\u2802'];
 const WIRE = '\u2809\u2812\u2824\u2824\u2812\u2809';
 const STATUS_STYLE = { RUNNING: 'yellow', PLANNING: 'yellow', SUCCEEDED: 'green', PLANNED: 'cyan' };
 const ALERT_TEXT = { 'loop-risk': 'same failure repeats', slow: 'slow AI call', 'owner-lost': 'process is gone', 'check-planning': 'planning for over 30m, check it', unreadable: 'records cannot be read' };
-const TOOL_STYLE = { ok: 'green', failed: 'red', running: 'yellow', 'no-result': 'dim' };
+const TOOL_STYLE = { ok: 'green', ended: null, failed: 'red', running: 'yellow', 'no-result': 'dim' };
 export const BUDDY_MIN_WIDTH = 70;
 const MIN_COLUMN = 11;
 const MAX_COLUMN = 18;
@@ -152,7 +152,7 @@ function toolNote(detail) {
   if (detail.toolSource === 'claude-session') {
     return 'tool calls: read from the session logs Claude Code keeps on this PC';
   }
-  return 'tool calls: none recorded for this run. For the next plan, see "agent-layers board hook"';
+  return 'tool calls: none recorded for this run. Only Claude Code and Codex calls are recorded, unless --no-board is given';
 }
 
 export function commandLines(lane) {

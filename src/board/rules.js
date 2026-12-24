@@ -20,7 +20,7 @@ export const STOP_CODES = new Set([
 
 const TOOL_KINDS = {
   read: ['Read', 'NotebookRead'],
-  edit: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'],
+  edit: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'apply_patch'],
   search: ['Grep', 'Glob', 'LS', 'ToolSearch', 'WebSearch', 'WebFetch'],
   run: ['Bash', 'PowerShell', 'BashOutput', 'KillShell'],
   delegate: ['Agent', 'Task'],

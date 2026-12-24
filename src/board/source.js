@@ -252,8 +252,11 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
   }
 
   function openTool(id) {
-    const hook = hookLogs.get(id);
-    return hook ? [...hook.log.tools.values()].filter((t) => t.status === 'running').pop() || null : null;
+    const last = lastTool(id);
+    if (hookLogs.get(id)?.log.ai === 'codex') {
+      return last?.status === 'running' ? last : null;
+    }
+    return last ? [...hookLogs.get(id).log.tools.values()].filter((t) => t.status === 'running').pop() || null : null;
   }
 
   function lanes(now = Date.now()) {
@@ -278,7 +281,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
     });
     const plans = [...planning.values()].map((p) => {
       const stale = p.goneAt === null && now - p.startedAt > RULES.planStaleMinutes * 60000;
-      return { kind: 'plan', id: p.id, startedAt: p.startedAt, endedAt: p.goneAt, status: p.failed ? 'PLAN FAILED' : 'PLANNING', alerts: stale ? ['check-planning'] : [], lastTool: p.goneAt === null ? lastTool(p.id) : null, openTool: p.goneAt === null ? openTool(p.id) : null };
+      return { kind: 'plan', id: p.id, ai: hookLogs.get(p.id)?.log.ai, startedAt: p.startedAt, endedAt: p.goneAt, status: p.failed ? 'PLAN FAILED' : 'PLANNING', alerts: stale ? ['check-planning'] : [], lastTool: p.goneAt === null ? lastTool(p.id) : null, openTool: p.goneAt === null ? openTool(p.id) : null };
     });
     return [...plans, ...runs];
   }

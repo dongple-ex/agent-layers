@@ -77,7 +77,7 @@ function planView(item, now, isPrivate) {
   const stations = Object.fromEntries(STATIONS.map((s) => [s, { state: 'waiting', dwellMs: 0, entries: 0, rework: 0 }]));
   const dwellMs = Math.max(0, (item.endedAt || now) - item.startedAt);
   stations.plan = { state: failed ? 'failed' : 'running', dwellMs, entries: 1, rework: 0 };
-  return { id: item.id, kind: 'plan', status: item.status, reason: null, alerts: item.alerts, steps: { done: 0, total: 0 }, current: 'plan', stations, rework: 0, totalMs: dwellMs, createdAt: new Date(item.startedAt).toISOString(), updatedAt: new Date(item.endedAt || item.startedAt).toISOString(), usage: usageTotals([]), lastTool: item.lastTool ? toolView(item.lastTool, isPrivate) : null, actor: { station: 'plan', maker: item.lastTool ? 'claude' : 'ai', action: failed ? 'stop' : actionOf('plan', item, 0) } };
+  return { id: item.id, kind: 'plan', status: item.status, reason: null, alerts: item.alerts, steps: { done: 0, total: 0 }, current: 'plan', stations, rework: 0, totalMs: dwellMs, createdAt: new Date(item.startedAt).toISOString(), updatedAt: new Date(item.endedAt || item.startedAt).toISOString(), usage: usageTotals([]), lastTool: item.lastTool ? toolView(item.lastTool, isPrivate) : null, actor: { station: 'plan', maker: item.lastTool ? item.ai : 'ai', action: failed ? 'stop' : actionOf('plan', item, 0) } };
 }
 
 export function laneView(item, { now, isPrivate = false }) {

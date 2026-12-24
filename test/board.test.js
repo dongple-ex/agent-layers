@@ -7,7 +7,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buddyLines, makerOf } from '../src/board/buddy.js';
-import { hookSettings } from '../src/board/cli.js';
+import { hookSettings, pluginDir, versionProblem } from '../src/board/claude-plugin.js';
+import { codexHookCommand, codexLauncher, hookSetting } from '../src/board/codex-hooks.js';
+import { boardLink } from '../src/board/link.js';
+import { boardCommandLine, canOpenWindow, startLine, windowEnv } from '../src/board/open.js';
 import { applyEvent, newLane } from '../src/board/reduce.js';
 import { listFrame, newUi, pressKey, runScreen } from '../src/board/screen.js';
 import { createSource, toolLogDir } from '../src/board/source.js';
@@ -267,6 +270,20 @@ test('planning shows as working, then as failed when no run follows, and is aske
   assert.equal(source.lanes(now + 6000)[0].status, 'PLAN FAILED');
 });
 
+test('while a plan is being made its first tool record tells which AI makes it', () => {
+  for (const ai of ['claude', 'codex']) {
+    const ctx = context();
+    fs.mkdirSync(path.join(ctx.paths.stateDir, 'worktrees', PLAN), { recursive: true });
+    const now = Date.now();
+    const maker = () => laneView(laneOf(ctx, PLAN, now).item, { now }).actor.maker;
+    assert.equal(maker(), 'ai');
+    const row = hookRow(hookInput(ctx, PLAN, 'PreToolUse', { tool_name: 'Bash', tool_use_id: 't1', tool_input: {} }), now, ai);
+    fs.mkdirSync(toolLogDir(ctx), { recursive: true });
+    fs.writeFileSync(path.join(toolLogDir(ctx), `${PLAN}.jsonl`), `${JSON.stringify(row)}\n`);
+    assert.equal(maker(), ai);
+  }
+});
+
 test('the hook writes one masked row, prints nothing and never fails the tool call', () => {
   const ctx = context();
   const run = (input, folder) => spawnSync(process.execPath, [HOOK, folder], { input, encoding: 'utf8' });
@@ -483,12 +500,212 @@ test('the command prints one view, finds a run by its first characters and rejec
   writeRun(ctx, RUN, eventsOf(STORY));
   assert.match(board(ctx, ['--once']).stdout, /11111111 {2}RUNNING/);
   assert.equal(JSON.parse(board(ctx, ['1111', '--json']).stdout).id, RUN);
-  for (const args of [['9999', '--once'], ['--limit', '0'], ['--nope'], ['a', 'b']]) {
+  for (const args of [['9999', '--once'], ['--limit', '0'], ['--nope'], ['a', 'b'], ['9999', '--open'], ['--open', '--once'], ['--open', '--json']]) {
     assert.equal(board(ctx, args).status, 2, args.join(' '));
   }
-  const hook = JSON.parse(board(ctx, ['hook', '--json']).stdout);
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(hook.file, 'utf8')).hooks).length, 7);
-  assert.equal(hook.args[0], '--settings');
+});
+
+const CLAUDE = (args, version = '2.1.357 (Claude Code)', command = 'claude') => ({ command, argLists: [args], version: async () => version });
+
+test('a Claude Code call gets the hook as a plugin in front and its own settings stay as they are', async () => {
+  const ctx = context(path.join(temp(), 'with space'));
+  const { notes, callArgs } = await boardLink(ctx, {}).connect([CLAUDE(['-p', '--settings', 'mine.json']), { command: 'other-ai', argLists: [['exec']], version: () => assert.fail('only Claude Code is asked for its version') }]);
+  assert.deepEqual(notes, []);
+  const dir = pluginDir(ctx);
+  assert.deepEqual(callArgs('claude', ['-p', '--settings', 'mine.json']), ['--plugin-dir', dir.replace(/\\/g, '/'), '-p', '--settings', 'mine.json']);
+  assert.deepEqual(callArgs('other-ai', ['exec']), ['exec']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), 'utf8')).name, 'agent-layers-board');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'hooks', 'hooks.json'), 'utf8')), hookSettings(ctx));
+});
+
+test('the hook is left out, with a reason, where it cannot work', async () => {
+  const connect = (profile, flags = {}, ctx = context()) => boardLink(ctx, flags).connect([profile]);
+  for (const option of ['--bare', '--safe-mode']) {
+    const { notes, callArgs } = await connect({ ...CLAUDE([]), argLists: [['-p'], ['-p', option]] });
+    assert.match(notes.join(), new RegExp(option));
+    assert.deepEqual(callArgs('claude', ['-p', option]), ['-p', option]);
+    assert.equal(callArgs('claude', ['-p']).length, 3);
+  }
+  for (const version of ['2.1.118 (Claude Code)', 'unknown', undefined]) {
+    const { notes, callArgs } = await connect({ ...CLAUDE(['-p']), version: async () => version });
+    assert.equal(notes.length, 1);
+    assert.deepEqual(callArgs('claude', ['-p']), ['-p']);
+  }
+  const ctx = context();
+  assert.deepEqual((await connect(CLAUDE(['-p']), { 'no-board': true }, ctx)).callArgs('claude', ['-p']), ['-p']);
+  assert.ok(!fs.existsSync(pluginDir(ctx)));
+  const script = 'C:/npm/@anthropic-ai/claude-code/cli.js';
+  const wrapped = await connect(CLAUDE([script], undefined, process.execPath));
+  assert.match(wrapped.notes.join(), /through another program/);
+  assert.deepEqual(wrapped.callArgs(process.execPath, [script]), [script]);
+  assert.deepEqual((await connect(CLAUDE(['exec'], undefined, 'other-ai'))).notes, []);
+  const link = boardLink(context(), {});
+  assert.deepEqual(link.describe([CLAUDE(['-p', '--bare'])]), []);
+  assert.equal(link.describe([{ ...CLAUDE([]), argLists: [['-p', '--bare'], ['-p']] }]).length, 1);
+  const blocked = context();
+  fs.writeFileSync(blocked.paths.stateDir, 'a file where the folder should be');
+  const { notes, callArgs } = await connect(CLAUDE(['-p']), {}, blocked);
+  assert.match(notes.join(), /could not be written/);
+  assert.deepEqual(callArgs('claude', ['-p']), ['-p']);
+});
+
+const FAKE_CODEX = `
+const args = process.argv.slice(2);
+const mode = process.env.FAKE_CODEX || '';
+require('node:fs').appendFileSync(__dirname + '/calls.txt', args[args.length - 1] + ' ' + (process.env.CODEX_HOME || '') + '\\n');
+if (mode === 'exit') { process.exit(3); }
+const hooks = args.filter((a) => /^hooks\\.\\w+=\\[/.test(a)).map((a, i) => ({ key: 'C:\\\\\\\\<session-flags>:' + i, source: 'sessionFlags', enabled: mode !== 'off', command: JSON.parse(/command=(".*"),timeout/.exec(a)[1]), currentHash: 'sha256:' + String(i).repeat(64) }));
+hooks.push({ key: 'user', source: 'user', enabled: true, command: 'mine', currentHash: 'sha256:' + 'f'.repeat(64) });
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') { console.log(JSON.stringify({ id, result: {} })); }
+  if (method === 'hooks/list') { console.log(JSON.stringify(mode === 'old' ? { id, error: { message: 'unknown variant hooks/list' } } : { id, result: { data: [{ hooks }] } })); }
+});
+`;
+
+function fakeCodex() {
+  const script = path.join(temp(), 'codex.js');
+  fs.writeFileSync(script, FAKE_CODEX);
+  const profile = (args, more = {}) => ({ command: process.execPath, argLists: [[script, ...args]], env: { ...process.env, CODEX_HOME: 'home-of-the-role', ...more }, version: () => assert.fail('Codex is not asked for its version') });
+  return { script, profile, calls: () => fs.readFileSync(path.join(path.dirname(script), 'calls.txt'), 'utf8').trim().split('\n') };
+}
+
+test('a Codex call gets the hooks after the script and trusts only them', async () => {
+  const ctx = context(path.join(temp(), 'with space'));
+  const { script, profile, calls } = fakeCodex();
+  const link = boardLink(ctx, {});
+  assert.match(link.describe([profile(['exec'])]).join(), /trusting only those hooks, for that call only/);
+  const { notes, callArgs } = await link.connect([profile(['exec', '-c', 'approval_policy=never', '-']), profile(['exec', '--sandbox', 'read-only', '-'])]);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(calls(), ['app-server home-of-the-role']);
+  const args = callArgs(process.execPath, [script, 'exec', '-']);
+  assert.equal(args[0], script);
+  assert.deepEqual(args.slice(-2), ['exec', '-']);
+  const settings = args.slice(1, -2).filter((a) => a !== '-c');
+  assert.deepEqual(settings.map((a) => a.split('=')[0]), ['hooks.PreToolUse', 'hooks.PostToolUse', 'hooks.SubagentStart', 'hooks.SubagentStop', 'hooks.Stop', 'hooks.state']);
+  assert.equal(settings[5].match(/trusted_hash="sha256:\d{64}"/g).length, 5);
+  assert.ok(!settings[5].includes('"user"') && !args.includes('--dangerously-bypass-hook-trust'));
+  assert.ok(!fs.existsSync(pluginDir(ctx)));
+});
+
+test('a Codex call stays as it is, with a reason, where the hooks cannot be added', async () => {
+  for (const mode of ['exit', 'old', 'off']) {
+    const { script, profile } = fakeCodex();
+    const { notes, callArgs } = await boardLink(context(), {}).connect([profile(['exec'], { FAKE_CODEX: mode })]);
+    assert.match(notes.join(), /its hooks could not be prepared/, mode);
+    assert.deepEqual(callArgs(process.execPath, [script, 'exec']), [script, 'exec']);
+  }
+  const { script, profile, calls } = fakeCodex();
+  const own = [script, 'exec', '-c', 'hooks.Stop=[]'];
+  const { notes, callArgs } = await boardLink(context(), {}).connect([{ ...profile([]), argLists: [own, [script, 'exec']] }]);
+  assert.match(notes.join(), /set hooks themselves/);
+  assert.deepEqual(callArgs(process.execPath, own), own);
+  assert.ok(callArgs(process.execPath, [script, 'exec']).length > 2);
+  assert.equal(calls().length, 1);
+  const off = await boardLink(context(), { 'no-board': true }).connect([profile(['exec'])]);
+  assert.deepEqual([off.notes, off.callArgs(process.execPath, [script, 'exec']), calls().length], [[], [script, 'exec'], 1]);
+  const missing = await boardLink(context(), {}).connect([{ command: path.join(temp(), 'codex'), argLists: [['exec']], env: {} }]);
+  assert.match(missing.notes.join(), /ENOENT/);
+  const wrapped = await boardLink(context(), {}).connect([{ command: process.execPath, argLists: [['--no-warnings', script], ['tools/codex', 'exec']], env: {} }]);
+  assert.match(wrapped.notes.join(), /starts Codex in a way/);
+});
+
+test('hooks of the policy are found in every way Codex takes them', () => {
+  for (const args of [['-c', 'hooks.Stop=[]'], ['--config', 'hooks={}'], ['--config=hooks.state={}'], ['-chooks.Stop=[]'], ['-c', 'features.hooks=false'], ['-c', 'features={hooks=false}'], ['--disable', 'hooks']]) {
+    assert.notEqual(hookSetting(['exec', ...args]), null, args.join(' '));
+  }
+  assert.equal(hookSetting(['exec', '-c', 'approval_policy=never', '-c', 'features.other=true', '--model', 'hooks', '-']), null);
+  assert.deepEqual(codexLauncher('C:/x/codex.exe', ['exec']).prefix, []);
+  assert.equal(codexLauncher('claude', ['-p']), null);
+});
+
+test('Grok, Antigravity and Gemini calls say why nothing is recorded', async () => {
+  for (const command of ['grok', 'C:/x/agy.exe', 'gemini']) {
+    const { notes, callArgs } = await boardLink(context(), {}).connect([{ command, argLists: [['-p']], env: {} }]);
+    assert.match(notes.join(), /knows no way to add a hook/);
+    assert.deepEqual(callArgs(command, ['-p']), ['-p']);
+  }
+});
+
+test('the Codex hook records an unknown result, and only the file names of a patch', () => {
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY.slice(0, 7)));
+  const patch = '*** Begin Patch\n*** Add File: b.txt\n+BODY-X\n*** Update File: c/d.txt\n@@\n-OLD-X\n+NEW-X\n*** End Patch\n';
+  const command = codexHookCommand(ctx);
+  const shell = process.platform === 'win32' ? ['powershell.exe', ['-NoProfile', '-Command', command]] : ['sh', ['-c', command]];
+  const hook = (event, more) => {
+    const r = spawnSync(...shell, { input: JSON.stringify(hookInput(ctx, RUN, event, more)), encoding: 'utf8' });
+    assert.deepEqual([r.status, r.stdout], [0, ''], r.stderr);
+  };
+  hook('PreToolUse', { tool_name: 'apply_patch', tool_use_id: 't1', tool_input: { command: patch } });
+  hook('PostToolUse', { tool_name: 'apply_patch', tool_use_id: 't1', tool_input: { command: patch }, tool_response: 'OUT-X' });
+  const text = fs.readFileSync(path.join(toolLogDir(ctx), `${RUN}.jsonl`), 'utf8');
+  assert.ok(!/BODY-X|OLD-X|NEW-X|OUT-X/.test(text), text);
+  const rows = text.trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(rows.map((r) => [r.ai, r.phase, r.summary]), [['codex', 'start', 'b.txt, c/d.txt'], ['codex', 'ended', undefined]]);
+  const broken = hookRow(hookInput(ctx, RUN, 'PreToolUse', { tool_name: 'Bash', tool_use_id: 't2', tool_input: { command: 'apply_patch "*** Begin Patch BODY-X"' } }), T0, 'codex');
+  assert.equal(broken.summary, null);
+  const unknown = hookRow(hookInput(ctx, RUN, 'PreToolUse', { tool_name: 'apply_patch', tool_use_id: 't3', tool_input: { command: 'a new format BODY-X' } }), T0, 'codex');
+  assert.equal(unknown.summary, null);
+});
+
+test('a Codex tool shows ended, and one without an end shows no-result', () => {
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY));
+  fs.mkdirSync(toolLogDir(ctx), { recursive: true });
+  const row = (seconds, event, more) => `${JSON.stringify(hookRow(hookInput(ctx, RUN, event, more), T0 + seconds * 1000, 'codex'))}\n`;
+  const tool = (id) => ({ tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'exit 3' } });
+  fs.writeFileSync(path.join(toolLogDir(ctx), `${RUN}.jsonl`), row(6, 'PreToolUse', tool('t1')) + row(8, 'PostToolUse', tool('t1')) + row(9, 'PreToolUse', tool('t2')) + row(10, 'Stop', {}));
+  const { source } = laneOf(ctx, RUN, T0 + 30000);
+  assert.deepEqual(source.timeline(RUN).calls[0].tools.map((t) => [t.id, t.status, t.durationMs]), [['t1', 'ended', 2000], ['t2', 'no-result', null]]);
+});
+
+test('a refused Codex tool does not stay in the hands of the character', () => {
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY.slice(0, 7)));
+  fs.mkdirSync(toolLogDir(ctx), { recursive: true });
+  const row = (seconds, event, name, id) => `${JSON.stringify(hookRow(hookInput(ctx, RUN, event, { tool_name: name, tool_use_id: id, tool_input: {} }), T0 + seconds * 1000, 'codex'))}\n`;
+  const action = (...rows) => {
+    fs.writeFileSync(path.join(toolLogDir(ctx), `${RUN}.jsonl`), rows.join(''));
+    return laneView(laneOf(ctx, RUN, T0 + 9000).item, { now: T0 + 9000 }).actor.action;
+  };
+  const refused = row(6, 'PreToolUse', 'apply_patch', 't1');
+  assert.equal(action(refused), 'edit');
+  assert.equal(action(refused, row(7, 'PreToolUse', 'Bash', 't2')), 'run');
+  assert.equal(action(refused, row(7, 'PreToolUse', 'Bash', 't2'), row(8, 'PostToolUse', 'Bash', 't2')), 'think');
+});
+
+test('the needed version compares by number', () => {
+  for (const ok of ['2.1.119 (Claude Code)', '2.2.0 (Claude Code)', '3.0.0 (Claude Code)']) {
+    assert.equal(versionProblem(ok), null, ok);
+  }
+  for (const old of ['2.1.99 (Claude Code)', '2.0.200 (Claude Code)', '1.9.999 (Claude Code)', 'v24.1.0']) {
+    assert.ok(versionProblem(old), old);
+  }
+});
+
+test('a tool recorded by two hooks is shown once', () => {
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY));
+  const rows = [[3, 'PreToolUse', { tool_name: 'Read', tool_use_id: 't1', tool_input: {} }], [4, 'PostToolUse', { tool_name: 'Read', tool_use_id: 't1', duration_ms: 5 }]].flatMap((r) => [r, r]);
+  writeToolLog(ctx, RUN, rows);
+  const source = createSource(ctx);
+  source.poll(T0 + 30000);
+  const { calls, outside } = source.timeline(RUN);
+  const tools = [...calls.flatMap((c) => c.tools), ...outside];
+  assert.deepEqual(tools.map((t) => [t.id, t.status]), [['t1', 'ok']]);
+});
+
+test('the new window gets quoted values, a color terminal and only a local Windows desktop', () => {
+  assert.equal(canOpenWindow('linux', {}), false);
+  assert.equal(canOpenWindow('win32', { SSH_CONNECTION: 'x' }), false);
+  assert.equal(canOpenWindow('win32', {}), true);
+  assert.match(startLine('C:\\Program Files\\node.exe', [RUN, '--home', 'D:\\']), /^start "agent-layers board" "C:\/Program Files\/node\.exe" ".*agent-layers\.js" "board" ".*" "--home" "D:\/"$/);
+  if (process.platform === 'win32') {
+    assert.equal(boardCommandLine([RUN, '--home', 'C:\\a b\\c']), `agent-layers board ${RUN} --home "C:/a b/c"`);
+  }
+  assert.throws(() => startLine('node', ['a"&calc']), /cmd\.exe would change/);
+  assert.deepEqual(windowEnv({ Path: 'p', NO_COLOR: '1', TERM: 'dumb' }), { Path: 'p' });
 });
 
 function git(cwd, ...args) {
