@@ -15,7 +15,6 @@ const FOLLOW_MS = 10 * 60000;
 const BEAT_MS = 5000;
 const COLLECT_MS = 5 * 60000;
 const COLLECT_AFTER_CANCEL_MS = 10000;
-const STARTING_MS = 60000;
 const MAX_COMMITS = 5000;
 const MAX_ROW_TEXT = 4000;
 const SHELL_WRAPPER = /^\S*sh -l?c (['"]?)([\s\S]*)\1$/;
@@ -134,6 +133,31 @@ function isAlive(owner) {
   return processStart(owner.pid) === owner.start && bootedAt < owner.startedAt + 60000;
 }
 
+function me() {
+  return { pid: process.pid, start: processStart(process.pid), startedAt: Date.now() };
+}
+
+function isOwnerAlive(dir, name) {
+  const owner = readJson(path.join(dir, name));
+  return Boolean(owner) && isAlive(owner);
+}
+
+function createJson(file, value) {
+  const whole = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(whole, JSON.stringify(value), { mode: 0o600 });
+  try {
+    fs.linkSync(whole, file);
+    return true;
+  } catch (err) {
+    if (err.code === 'EEXIST') {
+      return false;
+    }
+    throw err;
+  } finally {
+    fs.rmSync(whole, { force: true });
+  }
+}
+
 function jobState(id) {
   const dir = jobDir(id);
   const job = readJson(path.join(dir, 'job.json'));
@@ -145,8 +169,8 @@ function jobState(id) {
   if (result) {
     return { ...base, ...result };
   }
-  const owner = readJson(path.join(dir, 'owner.json'));
-  if (owner ? isAlive(owner) : Date.now() - job.createdAt < START_WAIT_MS * 2) {
+  const isStarting = !fs.existsSync(path.join(dir, 'owner.json')) && (isOwnerAlive(dir, 'starting.json') || Date.now() - job.createdAt < START_WAIT_MS * 2);
+  if (isStarting || isOwnerAlive(dir, 'owner.json') || isOwnerAlive(dir, 'codex.json')) {
     return { ...base, state: 'running' };
   }
   const late = readJson(path.join(dir, 'result.json'));
@@ -179,25 +203,30 @@ function dropGitTraces(repo, id) {
   }
 }
 
+function lockCleaning(dir) {
+  for (;;) {
+    const numbers = fs.readdirSync(dir).map((name) => Number(/^cleaning-(\d+)\.json$/.exec(name)?.[1] || 0));
+    const latest = Math.max(0, ...numbers);
+    if (latest > 0 && isOwnerAlive(dir, `cleaning-${latest}.json`)) {
+      fail('busy', `job ${path.basename(dir)} is already being removed`);
+    }
+    if (createJson(path.join(dir, `cleaning-${latest + 1}.json`), me())) {
+      return;
+    }
+  }
+}
+
 function claimChain(id) {
-  const mine = JSON.stringify({ cleaning: true, owner: { pid: process.pid, start: processStart(process.pid), startedAt: Date.now() } });
+  lockCleaning(jobDir(chainOf(id)[0]));
   for (;;) {
     const chain = chainOf(id);
     const claim = path.join(jobDir(chain[chain.length - 1]), 'continued-by.json');
-    try {
-      fs.writeFileSync(claim, mine, { flag: 'wx', mode: 0o600 });
+    if (createJson(claim, { cleaning: true })) {
       return { chain, claim };
-    } catch (err) {
-      if (err.code !== 'EEXIST') {
-        throw err;
-      }
     }
     const next = readJson(claim);
-    if (next?.owner && isAlive(next.owner)) {
-      fail('busy', `job ${id} is already being removed`);
-    }
     if (next && (!next.id || !fs.existsSync(jobDir(next.id)))) {
-      fs.writeFileSync(claim, mine, { mode: 0o600 });
+      writeJson(claim, { cleaning: true });
       return { chain, claim };
     }
   }
@@ -207,8 +236,7 @@ function isBusy(id) {
   if (fs.existsSync(path.join(jobDir(id), 'job.json'))) {
     return jobState(id).state === 'running';
   }
-  const starting = fs.statSync(path.join(jobDir(id), 'starting'), { throwIfNoEntry: false });
-  return Boolean(starting) && Date.now() - starting.mtimeMs < STARTING_MS;
+  return isOwnerAlive(jobDir(id), 'starting.json');
 }
 
 function opHello(request) {
@@ -270,17 +298,13 @@ function continueFrom(request) {
     fail('no_session', `job ${request.parent} has no conversation to continue`);
   }
   const parentDir = jobDir(request.parent);
-  try {
-    fs.writeFileSync(path.join(parentDir, 'continued-by.json'), JSON.stringify({ id: request.id }), { flag: 'wx', mode: 0o600 });
-  } catch (err) {
-    if (err.code === 'EEXIST') {
-      const { continuedBy } = jobState(request.parent);
-      fail('busy', continuedBy ? `job ${request.parent} was already continued by ${continuedBy}; continue that one` : `job ${request.parent} is being removed`);
-    }
-    throw err;
+  if (!createJson(path.join(parentDir, 'continued-by.json'), { id: request.id })) {
+    const { continuedBy } = jobState(request.parent);
+    fail('busy', continuedBy ? `job ${request.parent} was already continued by ${continuedBy}; continue that one` : `job ${request.parent} is being removed`);
   }
   const parent = readJson(path.join(parentDir, 'job.json'));
-  return { parent, session: parentState.session, previousTree: parentState.tree || parent.previousTree || parent.base };
+  const previousTree = parentState.tree || parent.previousTree || parent.base;
+  return { parent, session: parentState.session, previousTree, sentTrees: [...new Set([...(parent.sentTrees || []), parent.previousTree, previousTree])].filter((tree) => tree && tree !== parent.base) };
 }
 
 function gitDirOf(folder) {
@@ -306,17 +330,17 @@ async function opStart(request) {
     }
     throw err;
   }
-  const job = { id: request.id, createdAt: Date.now(), write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
+  const job = { id: request.id, write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
   let continued = false;
   try {
-    fs.writeFileSync(path.join(dir, 'starting'), '', { mode: 0o600 });
+    writeJson(path.join(dir, 'starting.json'), me());
     if (request.parent) {
       const from = continueFrom(request);
       continued = true;
       if (request.write && !from.parent.repo) {
         fail('invalid', 'write access needs a job that was started with a repository');
       }
-      Object.assign(job, { repo: from.parent.repo, base: from.parent.base, folder: from.parent.folder, session: from.session, previousTree: from.previousTree, gitDir: from.parent.gitDir || (from.parent.repo ? gitDirOf(from.parent.folder) : null) });
+      Object.assign(job, { repo: from.parent.repo, base: from.parent.base, folder: from.parent.folder, session: from.session, previousTree: from.previousTree, sentTrees: from.sentTrees, gitDir: from.parent.gitDir || (from.parent.repo ? gitDirOf(from.parent.folder) : null) });
     } else if (request.repo) {
       const repo = prepareWorktree(request, dir);
       Object.assign(job, { repo, base: request.base, folder: path.join(dir, 'tree'), gitDir: gitDirOf(path.join(dir, 'tree')) });
@@ -328,7 +352,7 @@ async function opStart(request) {
     }
     fs.writeFileSync(path.join(dir, 'prompt.md'), request.prompt, { mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'worker.mjs'), `${request.source}\nawait runJob(${JSON.stringify(dir)});\n`, { mode: 0o600 });
-    writeJson(path.join(dir, 'job.json'), job);
+    writeJson(path.join(dir, 'job.json'), { ...job, createdAt: Date.now() });
   } catch (err) {
     if (continued) {
       fs.rmSync(path.join(jobDir(request.parent), 'continued-by.json'), { force: true });
@@ -410,7 +434,11 @@ function opPatch(request) {
 
 async function opCancel(request) {
   if (jobState(request.id).state === 'running') {
-    fs.writeFileSync(path.join(jobDir(request.id), 'cancel'), '', { mode: 0o600 });
+    const dir = jobDir(request.id);
+    fs.writeFileSync(path.join(dir, 'cancel'), '', { mode: 0o600 });
+    if (fs.existsSync(path.join(dir, 'owner.json')) && !isOwnerAlive(dir, 'owner.json') && isOwnerAlive(dir, 'codex.json')) {
+      killTree(readJson(path.join(dir, 'codex.json')), 'SIGKILL');
+    }
   }
   const view = await opStatus({ id: request.id, waitSeconds: CANCEL_WAIT_MS / 1000 });
   if (view.state === 'running') {
@@ -425,6 +453,8 @@ function opClean(request) {
   }
   const { chain, claim } = claimChain(request.id);
   const notes = [];
+  const tree = path.join(jobDir(chain[0]), 'tree');
+  const hadTree = fs.existsSync(tree);
   try {
     const running = chain.find(isBusy);
     if (running) {
@@ -437,7 +467,9 @@ function opClean(request) {
       notes.push(`${repo} is not there any more, so its worktree entry for job ${chain[0]} was not removed`);
     }
   } catch (err) {
-    fs.rmSync(claim, { force: true });
+    if (!hadTree || fs.existsSync(tree)) {
+      fs.rmSync(claim, { force: true });
+    }
     throw err;
   }
   for (const id of [...chain].reverse()) {
@@ -446,8 +478,14 @@ function opClean(request) {
   return { cleaned: chain, notes };
 }
 
-function isLeaf(file) {
+function isLeaf(folder, name) {
+  const file = path.join(folder, name);
   try {
+    for (let dir = path.dirname(file); dir.length > folder.length; dir = path.dirname(dir)) {
+      if (fs.lstatSync(dir).isSymbolicLink()) {
+        return false;
+      }
+    }
     return !fs.lstatSync(file).isDirectory();
   } catch (err) {
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
@@ -459,6 +497,11 @@ function isLeaf(file) {
 
 function watchedGit(job, dir, env, stopReason) {
   return (args, input = '') => new Promise((resolve, reject) => {
+    const early = stopReason();
+    if (early) {
+      reject(Object.assign(new Error(early), { relayCode: 'stopped' }));
+      return;
+    }
     const child = spawn('git', ['-C', job.folder, '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${path.join(dir, 'no-hooks')}`, ...args], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: !IS_WIN });
     child.stdin.on('error', () => {});
     child.stdin.end(input);
@@ -516,13 +559,30 @@ async function savePatches(job, dir, stopReason) {
   const shared = path.resolve(job.repo, git(job.repo, ['rev-parse', '--git-path', 'objects']).out.toString('utf8').replace(/\r?\n$/, ''));
   const env = { GIT_DIR: job.gitDir, GIT_WORK_TREE: job.folder, GIT_INDEX_FILE: path.join(dir, 'index'), GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: shared };
   const step = watchedGit(job, dir, env, stopReason);
-  const known = job.previousTree && spawnSync('git', ['-C', job.repo, 'cat-file', '-e', `${job.previousTree}^{tree}`], { env: { ...process.env, ...env }, windowsHide: true }).status === 0;
-  const previous = known ? job.previousTree : job.base;
+  const hasTree = async (id) => {
+    try {
+      await step(['cat-file', '-e', `${id}^{tree}`]);
+      return true;
+    } catch (err) {
+      if (err.relayCode) {
+        throw err;
+      }
+      return false;
+    }
+  };
   try {
+    const known = Boolean(job.previousTree) && await hasTree(job.previousTree);
+    const previous = known ? job.previousTree : job.base;
     await step(['read-tree', previous]);
     await step(['add', '-A']);
-    const removedBefore = (await step(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', job.base, previous])).toString('utf8').split('\0').filter(Boolean);
-    const madeAgain = removedBefore.filter((name) => isLeaf(path.join(job.folder, name)));
+    const removedBefore = new Set();
+    for (const earlier of [job.base, ...(job.sentTrees || [])]) {
+      if (earlier !== previous && await hasTree(earlier)) {
+        const names = await step(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', earlier, previous]);
+        names.toString('utf8').split('\0').filter(Boolean).forEach((name) => removedBefore.add(name));
+      }
+    }
+    const madeAgain = [...removedBefore].filter((name) => isLeaf(job.folder, name));
     if (madeAgain.length > 0) {
       await step(['--literal-pathspecs', 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], madeAgain.join('\0'));
     }
@@ -654,7 +714,7 @@ export async function runJob(dir) {
   process.on('SIGHUP', () => {});
   const job = readJson(path.join(dir, 'job.json'));
   const startedAt = Date.now();
-  writeJson(path.join(dir, 'owner.json'), { pid: process.pid, start: processStart(process.pid), startedAt });
+  writeJson(path.join(dir, 'owner.json'), { ...me(), startedAt });
   const out = fs.openSync(path.join(dir, 'events.jsonl'), 'a', 0o600);
   const err = fs.openSync(path.join(dir, 'stderr.txt'), 'a', 0o600);
   const tool = toolInvocation(job.codex);
@@ -665,6 +725,9 @@ export async function runJob(dir) {
     stdio: ['pipe', out, err],
     env: { ...process.env, AGENT_LAYERS_RELAY_JOB: job.id },
   });
+  if (child.pid) {
+    writeJson(path.join(dir, 'codex.json'), { pid: child.pid, start: processStart(child.pid), startedAt: Date.now() });
+  }
   const readProgress = newProgress(job, dir);
   let progressError = null;
   const saveProgress = () => {

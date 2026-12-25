@@ -25,7 +25,7 @@ export function openProgress(jobsDir, { id, sentAt }) {
   const file = progressFile(jobsDir, id);
   const text = readText(file)?.text || '';
   const stored = readRows(text);
-  const seen = { last: Math.max(0, ...stored.map((row) => row.n || 0)), started: stored.length > 0, ended: stored.some((row) => row.phase === 'end') };
+  const seen = { last: Math.max(0, ...stored.map((row) => row.n || 0)), started: stored.length > 0, end: stored.filter((row) => row.phase === 'end').pop()?.state };
   let broken = false;
   const write = (fn) => {
     if (broken) {
@@ -75,16 +75,16 @@ export function openProgress(jobsDir, { id, sentAt }) {
       return shown;
     },
     end(view) {
-      if (seen.ended && gap) {
+      if (seen.end && gap) {
         write(() => fs.appendFileSync(file, gap));
         gap = '';
       }
-      if (view.state === 'running' || seen.ended) {
+      if (view.state === 'running' || view.state === seen.end || (seen.end && seen.end !== 'lost')) {
         return;
       }
       accepted();
       append({ phase: 'end', at: Date.now(), state: view.state, seconds: view.seconds ?? null, outputTokens: Number.isFinite(view.usage?.output_tokens) ? view.usage.output_tokens : null });
-      seen.ended = true;
+      seen.end = view.state;
     },
   };
 }

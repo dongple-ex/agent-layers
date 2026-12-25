@@ -353,7 +353,7 @@ async function cmdSend(ctx, flags, name, inline) {
   const base = parent ? parent.base : where.base || null;
   const file = jobFile(ctx, id);
   keepPrivate(ctx);
-  const job = { id, host: name, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString() };
+  const job = { id, host: name, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString(), senderPid: process.pid };
   writeStored(file, job);
   let started;
   try {
@@ -509,6 +509,19 @@ function connectedJobs(ctx, id) {
   return [...ids];
 }
 
+function isBeingSent(ctx, id) {
+  const senderPid = storedJobs(ctx).find((job) => job.id === id)?.senderPid;
+  if (!senderPid || fs.existsSync(progressFile(jobsDir(ctx), id))) {
+    return false;
+  }
+  try {
+    process.kill(senderPid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
 async function cmdClean(ctx, flags, id) {
   const job = getJob(ctx, id);
   const cleaned = new Set();
@@ -524,6 +537,9 @@ async function cmdClean(ctx, flags, id) {
     } catch (err) {
       if (err.code !== 'E_RELAY_NOT_FOUND') {
         throw err;
+      }
+      if (isBeingSent(ctx, next)) {
+        throw relayError('busy', `job ${next} is still being sent, so it was not removed. Try again when the send command has ended`);
       }
     }
     cleaned.add(next);

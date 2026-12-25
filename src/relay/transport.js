@@ -78,14 +78,17 @@ function follow(host, request, onMessage) {
     let reply = null;
     let problem = '';
     let silent = null;
+    const giveUp = (err) => {
+      clearTimeout(silent);
+      child.stdout.removeAllListeners('data');
+      child.kill('SIGKILL');
+      child.stdout.destroy();
+      child.stderr.destroy();
+      reject(err);
+    };
     const listen = () => {
       clearTimeout(silent);
-      silent = setTimeout(() => {
-        child.kill('SIGKILL');
-        child.stdout.destroy();
-        child.stderr.destroy();
-        reject(relayError('connection', 'the other PC stopped answering'));
-      }, SILENT_MS);
+      silent = setTimeout(() => giveUp(relayError('connection', 'the other PC stopped answering')), SILENT_MS);
     };
     listen();
     child.on('error', (err) => {
@@ -115,10 +118,7 @@ function follow(host, request, onMessage) {
       try {
         lines.forEach(readLine);
       } catch (err) {
-        clearTimeout(silent);
-        child.stdout.removeAllListeners('data');
-        child.kill();
-        reject(err instanceof SyntaxError ? relayError('connection', 'the other PC sent a damaged reply') : err);
+        giveUp(err instanceof SyntaxError ? relayError('connection', 'the other PC sent a damaged reply') : err);
       }
     });
     child.on('close', (code) => {
@@ -140,13 +140,19 @@ export async function followAgain(host, { id, after }, { onMessage, onRetry }) {
   let last = after;
   let failures = 0;
   for (;;) {
+    const connectedAt = Date.now();
     try {
       return await follow(host, { id, after: last }, (message) => {
-        failures = 0;
-        last = message.row ? message.row.n : last;
+        if (message.row) {
+          failures = 0;
+          last = message.row.n;
+        }
         onMessage(message);
       });
     } catch (err) {
+      if (Date.now() - connectedAt > SILENT_MS * 2) {
+        failures = 0;
+      }
       if (err.code !== 'E_RELAY_CONNECTION' || failures === RETRY_SECONDS.length) {
         throw err;
       }

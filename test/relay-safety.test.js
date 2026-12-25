@@ -5,10 +5,22 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { applyPatch } from '../src/relay/apply.js';
 import { openProgress } from '../src/relay/progress.js';
+import { followAgain } from '../src/relay/transport.js';
 import { added, BIN, FAKE_CODEX, git, setup } from './fixtures/relay/harness.mjs';
 
 const read = (...parts) => fs.readFileSync(path.join(...parts), 'utf8');
 const SLOW_SECONDS = 29.137;
+const processStart = (pid) => (process.platform === 'linux' ? read('/proc', String(pid), 'stat').split(') ').pop().split(' ')[19] : '');
+const living = () => ({ pid: process.pid, start: processStart(process.pid), startedAt: Date.now() });
+const DEAD = { pid: 2 ** 22 + 1, start: '1', startedAt: Date.now() };
+const isRunning = (pid) => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  return process.platform !== 'linux' || !read('/proc', String(pid), 'stat').includes(') Z ');
+};
 const relayHome = (env) => path.join(env.home, '.agent-layers', 'relay');
 
 test('relay patch: when git stops halfway every file is put back, with uncommitted work', (t) => {
@@ -72,8 +84,11 @@ test('relay patch: a folder that turns into a file is put back too', (t) => {
   git(env.local, 'config', 'filter.bad.clean', 'cat');
   git(env.local, 'config', 'filter.bad.smudge', 'false');
   git(env.local, 'config', 'filter.bad.required', 'true');
+  fs.chmodSync(path.join(env.local, 'swap'), 0o700);
+  const { mode } = fs.statSync(path.join(env.local, 'swap'));
   assert.throws(() => applyPatch(env.local, patch, path.join(env.root, 'backup')), /all of them were put back/);
   assert.equal(read(env.local, 'swap', 'in.txt').trim(), 'inside');
+  assert.equal(fs.statSync(path.join(env.local, 'swap')).mode, mode);
   assert.equal(read(env.local, 'z.bad').trim(), 'old');
 });
 
@@ -123,13 +138,14 @@ test('relay clean: a follow-up that is just starting is not removed, one that st
   const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
   const claim = path.join(env.jobs, view.id, 'continued-by.json');
   fs.writeFileSync(claim, '{"id":"starting"}');
-  const marker = path.join(env.jobs, 'starting', 'starting');
+  const marker = path.join(env.jobs, 'starting', 'starting.json');
   fs.mkdirSync(path.dirname(marker));
-  fs.writeFileSync(marker, '');
-  assert.match(env.cli(['clean', view.id]).stderr, /starting is still running/);
-  assert.ok(fs.existsSync(path.join(env.jobs, view.id, 'tree')));
+  fs.writeFileSync(marker, JSON.stringify(living()));
   const old = new Date(Date.now() - 120000);
   fs.utimesSync(marker, old, old);
+  assert.match(env.cli(['clean', view.id]).stderr, /starting is still running/);
+  assert.ok(fs.existsSync(path.join(env.jobs, view.id, 'tree')));
+  fs.writeFileSync(marker, JSON.stringify(DEAD));
   assert.equal(env.cli(['clean', view.id]).code, 0);
   assert.deepEqual(fs.readdirSync(env.jobs), []);
 });
@@ -138,12 +154,18 @@ test('relay clean: a first job that is just starting is not removed', (t) => {
   const env = added(t);
   const { view } = env.send([], { input: 'x' });
   const dir = path.join(env.jobs, view.id);
-  assert.ok(fs.existsSync(path.join(dir, 'starting')));
+  const marker = path.join(dir, 'starting.json');
+  assert.ok(fs.existsSync(marker));
+  fs.writeFileSync(marker, JSON.stringify(living()));
+  const job = JSON.parse(read(dir, 'job.json'));
+  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ ...job, createdAt: Date.now() - 120000 }));
+  fs.rmSync(path.join(dir, 'owner.json'));
+  fs.rmSync(path.join(dir, 'result.json'));
+  assert.match(env.cli(['clean', view.id]).stderr, /still running/);
   fs.rmSync(path.join(dir, 'job.json'));
   assert.match(env.cli(['clean', view.id]).stderr, /still running/);
   assert.ok(fs.existsSync(dir));
-  const old = new Date(Date.now() - 120000);
-  fs.utimesSync(path.join(dir, 'starting'), old, old);
+  fs.writeFileSync(marker, JSON.stringify(DEAD));
   assert.equal(env.cli(['clean', view.id]).code, 0);
   assert.equal(fs.existsSync(dir), false);
 });
@@ -152,9 +174,10 @@ test('relay clean: only one removal runs at a time, and a job being removed is n
   const env = added(t);
   const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
   const claim = path.join(env.jobs, view.id, 'continued-by.json');
-  const owner = { pid: process.pid, start: process.platform === 'linux' ? fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8').split(') ').pop().split(' ')[19] : '', startedAt: Date.now() };
-  fs.writeFileSync(claim, JSON.stringify({ cleaning: true, owner }));
+  const lock = path.join(env.jobs, view.id, 'cleaning-1.json');
+  fs.writeFileSync(lock, JSON.stringify(living()));
   assert.match(env.cli(['clean', view.id]).stderr, /already being removed/);
+  fs.writeFileSync(lock, JSON.stringify(DEAD));
   fs.writeFileSync(claim, '{"cleaning":true}');
   assert.match(env.send(['--continue', view.id], { input: 'x' }).stderr, /is being removed/);
   assert.equal(env.cli(['clean', view.id]).code, 0);
@@ -186,6 +209,100 @@ test('relay: a tracked file that was deleted, made again and ignored is not dele
   assert.match(read(env.local, 'a.txt'), /back/);
 });
 
+test('relay clean: a removal that stopped halfway is not continued, and can be finished', (t) => {
+  const env = added(t);
+  fs.writeFileSync(path.join(env.local, 'a.txt'), 'changed\n');
+  git(env.local, 'commit', '-qam', 'second');
+  const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
+  const lock = path.join(env.remoteRepo, '.git', 'refs', 'agent-layers', 'relay', `${view.id}.lock`);
+  fs.writeFileSync(lock, '');
+  assert.equal(env.cli(['clean', view.id]).code, 1);
+  assert.match(env.send(['--continue', view.id], { input: 'x' }).stderr, /is being removed/);
+  fs.rmSync(lock);
+  assert.equal(env.cli(['clean', view.id]).code, 0);
+  assert.deepEqual(fs.readdirSync(env.jobs), []);
+});
+
+test('relay clean: a job that is still being sent is not forgotten', (t) => {
+  const env = added(t);
+  const { view } = env.send([], { input: 'x' });
+  const record = path.join(relayHome(env), 'jobs', `${view.id}.json`);
+  fs.rmSync(path.join(env.jobs, view.id), { recursive: true });
+  fs.rmSync(path.join(relayHome(env), 'jobs', `${view.id}.progress.jsonl`));
+  const job = JSON.parse(read(record));
+  fs.writeFileSync(record, JSON.stringify({ ...job, senderPid: process.pid }));
+  assert.match(env.cli(['clean', view.id]).stderr, /still being sent/);
+  assert.ok(fs.existsSync(record));
+  fs.writeFileSync(record, JSON.stringify(job));
+  assert.equal(env.cli(['clean', view.id]).code, 0);
+});
+
+test('relay: Codex that outlived the job process still counts as running, and cancel ends it', { skip: process.platform === 'win32' && 'Windows ends Codex together with the job process' }, async (t) => {
+  const env = added(t);
+  const { view } = env.send(['--no-wait'], { input: 'hang\n' });
+  const dir = path.join(env.jobs, view.id);
+  const codexFile = path.join(dir, 'codex.json');
+  for (let i = 0; i < 50 && !fs.existsSync(codexFile); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  process.kill(JSON.parse(read(dir, 'owner.json')).pid, 'SIGKILL');
+  const { pid } = JSON.parse(read(codexFile));
+  assert.ok(isRunning(pid));
+  assert.match(env.cli(['clean', view.id]).stderr, /still running/);
+  assert.ok(isRunning(pid));
+  env.cli(['cancel', view.id]);
+  assert.equal(isRunning(pid), false);
+  assert.equal(env.cli(['clean', view.id]).code, 0);
+});
+
+test('relay: a damaged reply after a heartbeat still counts as a failed try', async (t) => {
+  const env = added(t);
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH');
+  const kept = { ...process.env };
+  t.after(() => {
+    process.env[pathKey] = kept[pathKey];
+    for (const name of ['FAKE_SSH_MODE', 'FAKE_SSH_STATE', 'FAKE_REMOTE_HOME']) {
+      delete process.env[name];
+    }
+  });
+  Object.assign(process.env, { [pathKey]: `${env.bin}${path.delimiter}${kept[pathKey]}`, FAKE_SSH_MODE: 'damaged', FAKE_SSH_STATE: env.state, FAKE_REMOTE_HOME: env.remote });
+  const waits = [];
+  const onRetry = (err, seconds) => {
+    waits.push(seconds);
+    if (waits.length === 2) {
+      throw new Error('enough');
+    }
+  };
+  await assert.rejects(followAgain({ target: 'user@pc', key: env.key, node: 'node' }, { id: 'x', after: 0 }, { onMessage: () => {}, onRetry }), /enough/);
+  assert.ok(waits[1] > waits[0], `waited ${waits}`);
+});
+
+test('relay: a file sent earlier, deleted, made again and ignored stays in the patch', (t) => {
+  const env = added(t);
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'write new.txt one\n' }).view;
+  const second = env.send(['--continue', first.id, '--write'], { input: 'delete new.txt\n' }).view;
+  const third = env.send(['--continue', second.id, '--write'], { input: 'write new.txt again\nwrite .gitignore new.txt\nwrite other.txt x\nwrite .gitignore other.txt\n' }).view;
+  for (const args of [[], ['--last']]) {
+    const patch = env.cli(['patch', third.id, ...args]).stdout;
+    assert.match(patch, /\+again/);
+    assert.doesNotMatch(patch, /b\/other\.txt/);
+  }
+});
+
+test('relay: a folder that a job replaced with a link does not stop the patch', { skip: process.platform === 'win32' && 'links need extra rights on Windows' }, (t) => {
+  const env = added(t);
+  for (const name of ['dir', 'other']) {
+    fs.mkdirSync(path.join(env.local, name));
+    fs.writeFileSync(path.join(env.local, name, 'in.txt'), `${name}\n`);
+  }
+  git(env.local, 'add', '.');
+  git(env.local, 'commit', '-qm', 'folders');
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'delete dir/in.txt\n' }).view;
+  const second = env.send(['--continue', first.id, '--write'], { input: 'rmdir dir\nlink other dir\n' }).view;
+  assert.equal(second.patchError, undefined);
+  assert.match(env.cli(['patch', second.id]).stdout, /new file mode 120000/);
+});
+
 test('relay: a follow-up still gives its changes when git dropped the earlier ones', (t) => {
   const env = added(t);
   const first = env.send(['--repo', 'repo', '--write'], { input: 'write a.txt three\n' }).view;
@@ -205,6 +322,10 @@ test('relay: a record that was cut off or removed does not mislead the board', (
   fs.appendFileSync(file, '{"n":');
   assert.equal(env.cli(['cancel', view.id]).code, 0);
   assert.match(read(file), /\n\{"phase":"end"/);
+  fs.writeFileSync(file, read(file).replace(/\n.*\n$/, '\n{"phase":"end","at":1,"state":"lost"}\n'));
+  assert.equal(env.cli(['result', view.id]).code, 1);
+  const shown = spawnSync(process.execPath, [BIN, 'board', view.id, '--json', '--home', env.home], { encoding: 'utf8' });
+  assert.equal(JSON.parse(shown.stdout).status, 'CANCELLED');
   fs.writeFileSync(file, read(file).trimEnd());
   assert.equal(env.cli(['result', view.id]).code, 1);
   assert.match(read(file), /\}\n$/);

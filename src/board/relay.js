@@ -13,7 +13,7 @@ function newLog() {
 
 function applyRow(log, row) {
   if (row.phase === 'end') {
-    log.end ||= row;
+    log.end = !log.end || log.end.state === 'lost' ? row : log.end;
     return;
   }
   if (row.phase === 'accepted' || row.n <= log.last) {

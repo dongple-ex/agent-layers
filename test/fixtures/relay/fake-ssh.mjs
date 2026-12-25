@@ -21,6 +21,11 @@ if (mode === 'unknown-host') {
   process.stderr.write('Host key verification failed.\n');
   process.exit(255);
 }
+if (mode === 'damaged' && input.includes('await handle({"op":"follow"')) {
+  process.stdout.write('@@agent-layers-relay@@{"beat":true}\n@@agent-layers-relay@@{"ok":\n');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  process.exit(0);
+}
 const isStart = input.includes('await handle({"op":"start"');
 if (mode === 'drop-before-start' && isStart) {
   process.stderr.write('client_loop: send disconnect: Connection reset\n');

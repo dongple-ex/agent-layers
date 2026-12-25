@@ -74,6 +74,16 @@ function missingParents(repo, file) {
   return missing;
 }
 
+function parentModes(repo, file) {
+  const modes = [];
+  for (let dir = path.dirname(file); dir.length > repo.length; dir = path.dirname(dir)) {
+    if (isFolder(dir)) {
+      modes.push({ dir, mode: fs.statSync(dir).mode & 0o7777 });
+    }
+  }
+  return modes;
+}
+
 function saveCopies(repo, paths, backupDir) {
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   const saved = paths.map((name, i) => {
@@ -83,7 +93,7 @@ function saveCopies(repo, paths, backupDir) {
     if (before.kind === 'file') {
       fs.copyFileSync(file, copy);
     }
-    return { repo, name, file, copy, before, newDirs: missingParents(repo, file) };
+    return { repo, name, file, copy, before, newDirs: missingParents(repo, file), modes: parentModes(repo, file) };
   });
   fs.writeFileSync(path.join(backupDir, 'files.json'), JSON.stringify({ repo, files: saved.map(({ name, before }, i) => ({ copy: String(i), name, ...before })) }, null, 2), { mode: 0o600 });
   return saved;
@@ -140,6 +150,13 @@ function putAllBack(saved) {
     });
   }
   saved.filter((entry) => !isFirst(entry)).forEach((entry) => attempt(entry.name, () => putBack(entry)));
+  for (const { dir, mode } of saved.flatMap((entry) => entry.modes)) {
+    attempt(dir, () => {
+      if ((fs.statSync(dir).mode & 0o7777) !== mode) {
+        fs.chmodSync(dir, mode);
+      }
+    });
+  }
   return problems;
 }
 

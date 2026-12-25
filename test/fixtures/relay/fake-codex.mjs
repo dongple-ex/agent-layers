@@ -22,6 +22,12 @@ if (/^null-event$/m.test(prompt)) {
 for (const [, file] of prompt.matchAll(/^delete (\S+)$/gm)) {
   fs.rmSync(file);
 }
+for (const [, dir] of prompt.matchAll(/^rmdir (\S+)$/gm)) {
+  fs.rmdirSync(dir);
+}
+for (const [, target, file] of prompt.matchAll(/^link (\S+) (\S+)$/gm)) {
+  fs.symlinkSync(target, file);
+}
 for (const [, file, text] of prompt.matchAll(/^write (\S+) (.*)$/gm)) {
   fs.appendFileSync(file, `${text}\n`);
 }
