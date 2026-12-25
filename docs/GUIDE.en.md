@@ -627,6 +627,54 @@ Exit codes of the workflow commands mean something different from the other agen
 ---
 ---
 
+## Hand work to Codex on another PC (preview)
+
+`agent-layers relay` sends a prompt over SSH to the Codex installed on another PC and prints the answer. You do not have to copy text or commit, push and pull for every exchange. If the subagents of your AI tool on one PC are enough, you do not need it.
+
+### Connect
+
+The receiving PC needs an SSH server, git, Node.js 18.17 or later and a logged-in Codex. It does not need agent-layers.
+
+1. On the sending PC, run `agent-layers relay add linux --host <user>@<address>`. It creates a key used only by relay and prints one line for the receiving PC.
+2. Paste that line into a terminal on the receiving PC.
+3. Run the command from step 1 again. It checks Codex and git, then stores the PC as `linux`.
+
+> Whoever holds this key can run any command as that user on the receiving PC. Register it only on PCs you manage. To revoke it, delete the line ending in `agent-layers-relay` from `~/.ssh/authorized_keys` on the receiving PC.
+
+### Send and receive
+
+| Task | Command |
+| --- | --- |
+| Ask and get the answer | `agent-layers relay send linux "question"` |
+| Send a long prompt from a file | `agent-layers relay send linux --prompt-file prompt.md` |
+| Read code as of your last commit | `agent-layers relay send linux --repo work/my-repo "question"` |
+| Let it change code | `agent-layers relay send linux --repo work/my-repo --write "task"` |
+| Go on with the same conversation and code | `agent-layers relay send linux --continue <job> [--write] "next task"` |
+| Show the code changes / apply them to your repository | `agent-layers relay patch <job>` / add `--apply` |
+| Send without waiting and collect later | add `--no-wait` to `send`, then `agent-layers relay result <job>` |
+| Stop a job / remove its files on the receiving PC | `agent-layers relay cancel <job>` / `agent-layers relay clean <job>` |
+
+- Save a prompt with several lines or quotes as a UTF-8 file and send it with `--prompt-file`. Windows PowerShell 5.1 can change double quotes in arguments and non-English text sent through a pipe.
+- Give `--repo` and `--dir` as folders on the receiving PC, relative to its home folder. Git Bash rewrites paths that start with `/` into Windows paths, so relative paths are safer.
+- Run `--repo` jobs inside your copy of the repository. Commits the receiving PC does not have are sent along, so you do not need to push. Uncommitted changes are not sent.
+- Without `--write` the job runs in Codex's read-only sandbox. With it, edits go to a separate worktree, not to the original folder on the receiving PC. Pass `--write` again when a follow-up needs to edit.
+- The `patch` of a follow-up job holds every change since the first job. Add `--last` if you already applied the earlier one.
+- Relay never commits, pushes or merges. `--apply` only changes files in your working tree.
+- A job keeps running when the connection drops, and relay reconnects for the result. It never sends the same prompt twice.
+- A job is stopped after 60 minutes. Change that with `--max-minutes`.
+- Prompts and answers stay in `~/.agent-layers/relay/jobs/` on the receiving PC until you run `clean`. Do not put secrets in a prompt.
+- You cannot steer a Codex that is still running. Use `--continue` after it ends.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | done |
+| 1 | the job failed, was cancelled or timed out, or the request was refused |
+| 2 | bad input |
+| 3 | you have something to do (`add`), or the job is still running (`result --no-wait`) |
+| 4 | connection failed; a job that was accepted keeps running |
+
+Only Codex can receive jobs for now. The combination that was really tested is sending from Windows to Linux. Receiving on macOS or Windows was not tested.
+
 # PART 4 — Checks and troubleshooting
 
 ## Check commands
@@ -774,6 +822,12 @@ Commands marked "yes" in the read-only column write nothing and can be run at an
 | workflow (preview) | `agent-layers workflow report <run-id>` | Shows check results, artifacts, remaining steps and what is not guaranteed | yes |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | Continues a stopped run | no |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | Asks a running run to stop and waits for the result | no |
+| relay (preview) | `agent-layers relay add <name> --host <user@address>` | connect another PC over SSH and store it | no |
+| relay (preview) | `agent-layers relay send <name> "<prompt>"` | send work to Codex on another PC and get the answer | no |
+| relay (preview) | `agent-layers relay result <job>` | get the result of a job you sent | yes |
+| relay (preview) | `agent-layers relay patch <job>` | show the code changes; `--apply` applies them to your repository | yes (except `--apply` and `--out`) |
+| relay (preview) | `agent-layers relay cancel <job>` / `clean <job>` | stop a job or remove its files | no |
+| relay (preview) | `agent-layers relay list` / `remove <name>` | show stored PCs and sent jobs, or forget a PC | only `list` |
 
 Options shared by many commands:
 

@@ -308,6 +308,30 @@ The executor runs sequentially and passes the original goal, transitive dependen
 
 V1 policies and existing v1 runs keep their command, hash and report contracts. V2 records need agent-layers 0.1.9 or later, and records made by 0.1.10 need 0.1.10 or later; do not open them with an older release. Changing an assigned tool, model or policy requires a new plan. Read [the guide](docs/GUIDE.en.md#task-level-ai-assignments-schema-v2) for the policy and result contracts.
 
+## Relay (preview)
+
+`agent-layers relay` hands a prompt to Codex on another PC over SSH and prints its answer, so you do
+not copy text between PCs or push and pull for every exchange. Nothing is installed on the other PC
+beyond what it already needs: an SSH server, git, Node.js 18.17 or later and a logged-in Codex.
+
+```sh
+agent-layers relay add linux --host user@address   # prints one line to paste on that PC; run it again after that
+agent-layers relay send linux "Which Node version is installed?"
+agent-layers relay send linux --repo work/my-repo --write "Fix the failing test on Linux"
+agent-layers relay patch <job> --apply             # bring the code changes into your working tree
+agent-layers relay send linux --continue <job> --write "Also cover the empty input"
+```
+
+- A job runs in Codex's read-only sandbox. `--write` allows edits, and only in a separate worktree. Relay
+  never commits, pushes or merges for you.
+- `--repo` starts from your last commit. Commits the other PC does not have are sent along.
+- The job keeps running when the connection drops, and the prompt is never sent twice.
+- The relay key can run any command as that user on the other PC. Register it only on PCs you own.
+- Only Codex receives jobs for now. Linux is the only receiver tested; the sender was tested on Windows.
+
+If one PC and its built-in subagents are enough, you do not need this. See the
+[guide](docs/GUIDE.en.md#hand-work-to-codex-on-another-pc-preview).
+
 ## Commands
 
 | Command | Purpose |
@@ -329,6 +353,7 @@ V1 policies and existing v1 runs keep their command, hash and report contracts. 
 | `validate [--strict]` | lint the setup repository (use in CI) |
 | `review [--packet] [--json] [--strict]`, `review check`, `review rules` | read-only checks of the Markdown in the setup repository, and packets for an AI review (see [Markdown review](#markdown-review)) |
 | `workflow plan / validate / run / status / resume / cancel / report` | preview: work on a goal with the AI CLI named in a policy file, in a separate git worktree (see [Workflow (preview)](#workflow-preview)) |
+| `relay add / list / remove / send / result / patch / cancel / clean` | preview: hand a prompt to Codex on another PC over SSH and get the answer and code changes back (see [Relay (preview)](#relay-preview)) |
 | `uninstall` | remove the files, blocks and keys written for your agents. `~/.agent-layers/` stays (state, backups, workflow records), and so do empty table headers in TOML settings files such as Codex `config.toml` |
 
 Common options: `--only a,b`, `--skip a,b`, `--source <dir>`, `--home <dir>` (sandbox), `--json`, `--quiet`.
