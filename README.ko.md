@@ -272,7 +272,7 @@ agent-layers relay patch <작업 번호> --apply
 | `validate [--strict]` | 설정 저장소를 검사한다 (CI에서 사용) |
 | `review [--packet] [--json] [--strict]`, `review check`, `review rules` | 설정 저장소의 MD를 읽어 검사하고, AI 검토용 패킷을 만든다 ([MD 검토와 검증 룰 관리](#md-검토와-검증-룰-관리) 참고) |
 | `workflow plan / validate / run / status / resume / cancel / report` | preview 기능. 정책 파일에 적은 AI CLI로 별도 git worktree에서 목표를 작업한다 ([workflow (preview)](#workflow-preview) 참고) |
-| `board [run-id]` | preview: workflow 실행과 Claude Code·Codex의 도구 호출을 터미널에서 봄 ([가이드](docs/GUIDE.ko.md#터미널에서-실행-보기)) |
+| `board [run-id]` | preview: workflow 실행, relay 작업과 그 도구 호출을 터미널에서 봄 ([가이드](docs/GUIDE.ko.md#터미널에서-실행-보기)) |
 | `relay add / list / remove / send / result / patch / cancel / clean` | preview: 다른 PC의 Codex에게 SSH로 작업을 맡기고 답변과 코드 변경을 받음 ([relay (preview)](#relay-preview)) |
 | `uninstall` | 에이전트용으로 쓴 파일, 블록, 키를 지운다. 상태 파일, 백업, workflow 기록이 있는 `~/.agent-layers/`는 남고, Codex `config.toml` 같은 TOML 설정 파일의 빈 테이블 헤더도 남는다 |
 
