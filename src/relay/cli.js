@@ -347,6 +347,9 @@ async function cmdSend(ctx, flags, name, inline) {
   const prompt = await readPrompt(flags, inline);
   const id = newJobId();
   const where = flags.repo ? repositoryRequest(ctx, host, flags) : { dir: flags.dir };
+  if (JSON.stringify(getHost(ctx, name)) !== JSON.stringify(host)) {
+    throw inputError(`${name} was registered again while this command was waiting, so nothing was sent. Run it again`);
+  }
   const base = parent ? parent.base : where.base || null;
   const file = jobFile(ctx, id);
   keepPrivate(ctx);
@@ -362,9 +365,14 @@ async function cmdSend(ctx, flags, name, inline) {
     fs.rmSync(file, { force: true });
     throw err;
   }
-  openProgress(jobsDir(ctx), job).accepted();
+  const progress = openProgress(jobsDir(ctx), job);
+  progress.accepted();
   if (flags['no-wait']) {
-    const { state = 'running' } = started;
+    const { state = 'running', reason } = started;
+    progress.end({ ...started, state });
+    if (reason) {
+      process.stderr.write(`${printable(`Job ${id}: ${state} (${reason})`)}\n`);
+    }
     info(flags.json ? JSON.stringify({ id, host: name, state }) : id);
     return ['running', 'done'].includes(state) ? 0 : 1;
   }
@@ -377,8 +385,9 @@ function cmdResult(ctx, flags, id) {
   return waitAndPrint(ctx, getHost(ctx, job.host), job, flags);
 }
 
-function printRow(row) {
-  const text = { start: `${row.tool} ${row.summary || ''}`, failed: `${row.tool} failed`, say: row.text }[row.phase];
+function printRow(row, hasStarted) {
+  const name = `${row.tool} ${row.summary || ''}`;
+  const text = { start: name, ok: hasStarted ? null : name, failed: `${hasStarted ? row.tool : name} failed`, say: row.text }[row.phase];
   if (text) {
     process.stderr.write(`  ${printable(text).replace(/\s+/g, ' ').slice(0, PROGRESS_WIDTH)}\n`);
   }
@@ -387,10 +396,12 @@ function printRow(row) {
 async function waitAndPrint(ctx, host, job, flags) {
   const { id } = job;
   const progress = openProgress(jobsDir(ctx), job);
+  const started = new Set();
   const onMessage = ({ row }) => {
     const added = row ? progress.add(row) : progress.beat();
     if (added && process.stderr.isTTY && !flags.json) {
-      printRow(added);
+      printRow(added, started.has(added.id));
+      started.add(added.id);
     }
   };
   let view;

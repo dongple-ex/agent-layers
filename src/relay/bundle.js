@@ -28,7 +28,7 @@ export function bundleMissing(repo, base, remoteCommits) {
   const count = (revisions) => Number(localGit(repo, ['rev-list', '--count', '--stdin'], { input: `${revisions.join('\n')}\n` }));
   const missing = count([base, ...known]);
   if (!known.length || missing === count([base])) {
-    throw relayError('no_base', 'this repository and the remote one share no commit, so there is nothing to build on. Check --repo, or run git fetch in both');
+    throw relayError('no_base', 'this repository and the remote one share no commit that could be found (relay looks at the latest 5000 there), so there is nothing to build on. Check --repo, or run git fetch in both');
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-layers-relay-'));
   try {

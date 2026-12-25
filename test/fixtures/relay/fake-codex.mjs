@@ -19,6 +19,9 @@ emit({ type: 'thread.started', thread_id: session });
 if (/^null-event$/m.test(prompt)) {
   process.stdout.write('null\n');
 }
+for (const [, file] of prompt.matchAll(/^delete (\S+)$/gm)) {
+  fs.rmSync(file);
+}
 for (const [, file, text] of prompt.matchAll(/^write (\S+) (.*)$/gm)) {
   fs.appendFileSync(file, `${text}\n`);
 }

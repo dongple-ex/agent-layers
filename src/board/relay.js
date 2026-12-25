@@ -21,12 +21,12 @@ function applyRow(log, row) {
   }
   log.last = row.n;
   if (row.phase === 'say') {
-    log.messages.push({ at: row.at, text: row.text });
+    log.messages.push({ n: row.n, at: row.at, text: row.text });
     return;
   }
   const known = log.tools.get(row.id);
   if (!known) {
-    log.tools.set(row.id, { id: row.id, name: row.tool, summary: row.summary ?? null, startedAt: row.at, endedAt: null, durationMs: null, status: row.phase === 'start' ? 'running' : row.phase, sub: null });
+    log.tools.set(row.id, { n: row.n, id: row.id, name: row.tool, summary: row.summary ?? null, startedAt: row.at, endedAt: null, durationMs: null, status: row.phase === 'start' ? 'running' : row.phase, sub: null });
   } else if (row.phase !== 'start') {
     const tookMs = row.at - known.startedAt;
     Object.assign(known, { endedAt: row.at, durationMs: tookMs < CLOCK_STEP_MS ? null : tookMs, status: row.phase });

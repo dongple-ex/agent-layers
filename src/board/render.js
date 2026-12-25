@@ -157,13 +157,13 @@ export function timelineLines(detail) {
     const text = check.failed > 0 ? `${check.failed} of ${check.total} failed` : `${check.total} passed`;
     items.push({ at: check.at, order: i, lines: [[[`${clock(check.at)}  `, 'dim'], [pad('check', 8), 'bold'], [text, check.failed > 0 ? 'red' : 'green'], [check.names && check.names.length > 0 ? `  ${check.names.join(', ')}` : '', 'dim']]] });
   });
-  detail.messages.forEach((message, i) => {
-    items.push({ at: message.at, order: i, lines: [[[`${clock(message.at)}    `, 'dim'], [pad('says', 9), 'bold'], [message.text ?? '(hidden)', message.text === null ? 'dim' : null]]] });
+  detail.messages.forEach((message) => {
+    items.push({ at: message.at, order: message.n, lines: [[[`${clock(message.at)}    `, 'dim'], [pad('says', 9), 'bold'], [message.text ?? '(hidden)', message.text === null ? 'dim' : null]]] });
   });
   if (detail.kind === 'relay') {
-    items.push(...detail.outsideTools.map((tool, i) => ({ at: tool.at, order: i, lines: [toolLine(tool)] })));
+    items.push(...detail.outsideTools.map((tool) => ({ at: tool.at, order: tool.n, lines: [toolLine(tool)] })));
   }
-  items.sort((a, b) => a.at.localeCompare(b.at) || a.order - b.order);
+  items.sort((a, b) => (detail.kind === 'relay' ? a.order - b.order : 0) || a.at.localeCompare(b.at) || a.order - b.order);
   const lines = items.flatMap((item) => item.lines);
   if (detail.kind !== 'relay' && detail.outsideTools.length > 0) {
     lines.push([['tools outside any recorded call', 'dim']], ...detail.outsideTools.map(toolLine));

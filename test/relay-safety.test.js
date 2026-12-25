@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { applyPatch } from '../src/relay/apply.js';
+import { openProgress } from '../src/relay/progress.js';
 import { added, BIN, FAKE_CODEX, git, setup } from './fixtures/relay/harness.mjs';
 
 const read = (...parts) => fs.readFileSync(path.join(...parts), 'utf8');
+const SLOW_SECONDS = 29.137;
 const relayHome = (env) => path.join(env.home, '.agent-layers', 'relay');
 
 test('relay patch: when git stops halfway every file is put back, with uncommitted work', (t) => {
@@ -40,11 +42,39 @@ test('relay patch: when git stops halfway every file is put back, with uncommitt
   assert.deepEqual(['b.txt', 'gone.txt', 'swap', 'z.bad'].map((name) => read(env.local, name)), before);
   assert.equal(fs.existsSync(path.join(env.local, 'new')), false);
   assert.equal(fs.existsSync(backup), false);
+  git(env.local, 'config', 'filter.bad.smudge', 'echo saved by an editor > b.txt; false');
+  assert.throws(() => applyPatch(env.local, patch, backup), /all of them were put back[\s\S]*is kept in/);
+  assert.deepEqual(['b.txt', 'gone.txt', 'swap', 'z.bad'].map((name) => read(env.local, name)), before);
+  const kept = JSON.parse(read(backup, 'files.json')).files.find((f) => f.name === 'b.txt');
+  assert.match(read(backup, `${kept.copy}.replaced`), /saved by an editor/);
+  fs.rmSync(backup, { recursive: true });
   git(env.local, 'config', 'filter.bad.smudge', 'cat');
   applyPatch(env.local, patch, backup);
   assert.match(read(env.local, 'b.txt'), /^new\n[\s\S]*my own line\n$/);
   assert.equal(read(env.local, 'swap', 'in.txt').trim(), 'x');
   assert.equal(fs.existsSync(backup), false);
+});
+
+test('relay patch: a folder that turns into a file is put back too', (t) => {
+  const env = setup(t);
+  fs.mkdirSync(path.join(env.local, 'swap'));
+  fs.writeFileSync(path.join(env.local, 'swap', 'in.txt'), 'inside\n');
+  fs.writeFileSync(path.join(env.local, 'z.bad'), 'old\n');
+  fs.writeFileSync(path.join(env.local, '.gitattributes'), '*.bad filter=bad\n');
+  git(env.local, 'add', '.');
+  git(env.local, 'commit', '-qm', 'files');
+  fs.rmSync(path.join(env.local, 'swap'), { recursive: true });
+  fs.writeFileSync(path.join(env.local, 'swap'), 'a file now\n');
+  fs.writeFileSync(path.join(env.local, 'z.bad'), 'new\n');
+  git(env.local, 'add', '-A');
+  const patch = spawnSync('git', ['diff', '--cached', '--binary', '--no-renames'], { cwd: env.local }).stdout;
+  git(env.local, 'reset', '-q', '--hard');
+  git(env.local, 'config', 'filter.bad.clean', 'cat');
+  git(env.local, 'config', 'filter.bad.smudge', 'false');
+  git(env.local, 'config', 'filter.bad.required', 'true');
+  assert.throws(() => applyPatch(env.local, patch, path.join(env.root, 'backup')), /all of them were put back/);
+  assert.equal(read(env.local, 'swap', 'in.txt').trim(), 'inside');
+  assert.equal(read(env.local, 'z.bad').trim(), 'old');
 });
 
 test('relay clean: worktrees that relay did not make keep their entry, and a locked one stops the removal', (t) => {
@@ -64,7 +94,7 @@ test('relay clean: worktrees that relay did not make keep their entry, and a loc
   git(mine, 'status');
 });
 
-test('relay clean: a follow-up that is just starting is not removed, and a job being removed is not continued', (t) => {
+test('relay clean: a follow-up that is just starting is not removed, one that stopped there is', (t) => {
   const env = added(t);
   const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
   const claim = path.join(env.jobs, view.id, 'continued-by.json');
@@ -72,7 +102,19 @@ test('relay clean: a follow-up that is just starting is not removed, and a job b
   fs.mkdirSync(path.join(env.jobs, 'starting'));
   assert.match(env.cli(['clean', view.id]).stderr, /starting is still running/);
   assert.ok(fs.existsSync(path.join(env.jobs, view.id, 'tree')));
-  fs.rmdirSync(path.join(env.jobs, 'starting'));
+  const old = new Date(Date.now() - 120000);
+  fs.utimesSync(claim, old, old);
+  assert.equal(env.cli(['clean', view.id]).code, 0);
+  assert.deepEqual(fs.readdirSync(env.jobs), []);
+});
+
+test('relay clean: only one removal runs at a time, and a job being removed is not continued', (t) => {
+  const env = added(t);
+  const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
+  const claim = path.join(env.jobs, view.id, 'continued-by.json');
+  const owner = { pid: process.pid, start: process.platform === 'linux' ? fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8').split(') ').pop().split(' ')[19] : '', startedAt: Date.now() };
+  fs.writeFileSync(claim, JSON.stringify({ cleaning: true, owner }));
+  assert.match(env.cli(['clean', view.id]).stderr, /already being removed/);
   fs.writeFileSync(claim, '{"cleaning":true}');
   assert.match(env.send(['--continue', view.id], { input: 'x' }).stderr, /is being removed/);
   assert.equal(env.cli(['clean', view.id]).code, 0);
@@ -92,6 +134,38 @@ test('relay: ignoring a file in a follow-up does not delete it, and collected ch
   assert.equal(read(env.local, 'note.txt').replace(/\r/g, ''), 'hello\nmore\n');
   const inRepo = spawnSync('git', ['cat-file', '-e', second.tree], { cwd: env.remoteRepo });
   assert.notEqual(inRepo.status, 0);
+});
+
+test('relay: a tracked file that was deleted, made again and ignored is not deleted by the patch', (t) => {
+  const env = added(t);
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'delete a.txt\n' }).view;
+  assert.match(env.cli(['patch', first.id]).stdout, /deleted file/);
+  const second = env.send(['--continue', first.id, '--write'], { input: 'write a.txt back\nwrite .gitignore a.txt\n' }).view;
+  assert.doesNotMatch(env.cli(['patch', second.id]).stdout, /deleted file/);
+  assert.equal(env.cli(['patch', second.id, '--apply']).code, 0);
+  assert.match(read(env.local, 'a.txt'), /back/);
+});
+
+test('relay: a follow-up still gives its changes when git dropped the earlier ones', (t) => {
+  const env = added(t);
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'write a.txt three\n' }).view;
+  fs.rmSync(path.join(env.jobs, first.id, 'objects'), { recursive: true });
+  const second = env.send(['--continue', first.id, '--write'], { input: 'write a.txt four\n' }).view;
+  assert.equal(second.patchError, undefined);
+  assert.match(env.cli(['patch', second.id]).stdout, /\+three\r?\n\+four/);
+});
+
+test('relay: a record that was cut off or removed does not mislead the board', (t) => {
+  const env = added(t);
+  const { view } = env.send(['--no-wait'], { input: 'hang\n' });
+  const file = path.join(relayHome(env), 'jobs', `${view.id}.progress.jsonl`);
+  fs.appendFileSync(file, '{"n":');
+  assert.equal(env.cli(['cancel', view.id]).code, 0);
+  assert.match(read(file), /\n\{"phase":"end"/);
+  const progress = openProgress(path.dirname(file), { id: view.id, sentAt: new Date().toISOString() });
+  fs.rmSync(file);
+  progress.add({ n: 9, age: 0, phase: 'say', text: 'late' });
+  assert.equal(fs.existsSync(file), false);
 });
 
 test('relay: changes are collected without the git settings a job could have planted', (t) => {
@@ -121,6 +195,9 @@ test('relay: a start reply that is cut short keeps the job, and its real state i
   const failed = env.send(['--no-wait'], { input: 'crash\n', mode: 'drop-start-reply' });
   assert.equal(failed.view.state, 'failed');
   assert.equal(failed.code, 1);
+  assert.match(failed.stderr, /failed \(.*model is not available/);
+  const shown = spawnSync(process.execPath, [BIN, 'board', failed.view.id, '--json', '--home', env.home], { encoding: 'utf8' });
+  assert.equal(JSON.parse(shown.stdout).status, 'FAILED');
 });
 
 test('relay: a name with jobs left cannot be moved to another PC, and --local forgets jobs of a PC that is gone', (t) => {
@@ -148,7 +225,7 @@ test('relay: a job can be cancelled while its changes are collected', (t) => {
   fs.writeFileSync(path.join(env.local, '.gitattributes'), '*.slow filter=slow\n');
   git(env.local, 'add', '.');
   git(env.local, 'commit', '-qm', 'attributes');
-  git(env.remoteRepo, 'config', 'filter.slow.clean', 'sleep 30');
+  git(env.remoteRepo, 'config', 'filter.slow.clean', `sleep ${SLOW_SECONDS}`);
   const { view } = env.send(['--repo', 'repo', '--write', '--no-wait'], { input: 'write a.slow x\n' });
   const answer = path.join(env.jobs, view.id, 'index');
   for (let i = 0; i < 100 && !fs.existsSync(answer); i += 1) {
@@ -160,6 +237,10 @@ test('relay: a job can be cancelled while its changes are collected', (t) => {
   assert.equal(state.state, 'cancelled');
   assert.match(state.patchError, /still in/);
   assert.ok(state.answer);
+  if (process.platform === 'linux') {
+    const left = spawnSync('pgrep', ['-f', `sleep ${SLOW_SECONDS}`], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(left, '');
+  }
 });
 
 test('relay: histories that went apart still share their common commit', (t) => {

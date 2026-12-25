@@ -5,6 +5,7 @@ const MAX_ERROR = 400;
 
 function toolView(tool, isPrivate) {
   return {
+    ...(tool.n ? { n: tool.n } : {}),
     kind: toolKind(tool.name),
     status: tool.status,
     at: new Date(tool.startedAt).toISOString(),
@@ -154,7 +155,7 @@ export function detailView(item, timeline, { now, isPrivate = false }) {
     calls: timeline.calls.map((c) => callView(c, isPrivate)),
     checks: lane ? lane.checks.map((c) => ({ at: new Date(c.at).toISOString(), total: c.total, failed: c.failed, names: isPrivate ? c.names : null })) : [],
     outsideTools: timeline.outside.map((t) => toolView(t, isPrivate)),
-    messages: (timeline.messages || []).map((m) => ({ at: new Date(m.at).toISOString(), text: isPrivate ? m.text : null })),
+    messages: (timeline.messages || []).map((m) => ({ n: m.n, at: new Date(m.at).toISOString(), text: isPrivate ? m.text : null })),
     toolSource: timeline.source,
     toolRowsUnreadable: timeline.damaged,
     lastError: isPrivate && lane && lane.lastError ? maskText(lane.lastError).slice(0, MAX_ERROR) : null,

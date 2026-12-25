@@ -81,8 +81,10 @@ function follow(host, request, onMessage) {
     const listen = () => {
       clearTimeout(silent);
       silent = setTimeout(() => {
-        problem = 'the other PC stopped answering';
-        child.kill();
+        child.kill('SIGKILL');
+        child.stdout.destroy();
+        child.stderr.destroy();
+        reject(relayError('connection', 'the other PC stopped answering'));
       }, SILENT_MS);
     };
     listen();
@@ -113,9 +115,10 @@ function follow(host, request, onMessage) {
       try {
         lines.forEach(readLine);
       } catch (err) {
+        clearTimeout(silent);
         child.stdout.removeAllListeners('data');
         child.kill();
-        reject(err);
+        reject(err instanceof SyntaxError ? relayError('connection', 'the other PC sent a damaged reply') : err);
       }
     });
     child.on('close', (code) => {

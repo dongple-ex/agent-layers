@@ -42,7 +42,7 @@ function readEntry(file) {
   if (stat.isSymbolicLink()) {
     return { kind: 'link', target: fs.readlinkSync(file) };
   }
-  return stat.isFile() ? { kind: 'file', mode: stat.mode & 0o7777 } : { kind: 'other' };
+  return stat.isFile() ? { kind: 'file', mode: stat.mode & 0o7777 } : { kind: stat.isDirectory() ? 'dir' : 'other' };
 }
 
 function sameEntry(before, file, copy) {
@@ -54,7 +54,7 @@ function sameEntry(before, file, copy) {
 }
 
 function isFolder(dir) {
-  return Boolean(statOrNull(fs.statSync, dir)?.isDirectory());
+  return Boolean(statOrNull(fs.lstatSync, dir)?.isDirectory());
 }
 
 function missingParents(repo, file) {
@@ -87,8 +87,15 @@ function putBack({ file, copy, before }) {
   if (before.kind === 'other') {
     throw new Error('it was not a regular file');
   }
+  if (readEntry(file).kind === 'file') {
+    fs.copyFileSync(file, `${copy}.replaced`);
+  }
   fs.rmSync(file, { force: true });
   if (before.kind === 'none') {
+    return;
+  }
+  if (before.kind === 'dir') {
+    fs.mkdirSync(file);
     return;
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -112,8 +119,8 @@ function putAllBack(saved) {
       problems.push(`${name}: ${err.message}`);
     }
   };
-  const isNew = (entry) => entry.before.kind === 'none';
-  saved.filter(isNew).forEach((entry) => attempt(entry.name, () => putBack(entry)));
+  const isFirst = (entry) => ['none', 'dir'].includes(entry.before.kind);
+  saved.filter(isFirst).forEach((entry) => attempt(entry.name, () => putBack(entry)));
   const newDirs = [...new Set(saved.flatMap((entry) => entry.newDirs))].sort((a, b) => b.length - a.length);
   for (const dir of newDirs.filter(isFolder)) {
     attempt(dir, () => {
@@ -122,7 +129,7 @@ function putAllBack(saved) {
       }
     });
   }
-  saved.filter((entry) => !isNew(entry)).forEach((entry) => attempt(entry.name, () => putBack(entry)));
+  saved.filter((entry) => !isFirst(entry)).forEach((entry) => attempt(entry.name, () => putBack(entry)));
   return problems;
 }
 
@@ -146,9 +153,12 @@ export function applyPatch(repo, patch, backupDir) {
     if (problems.length > 0) {
       throw relayError('apply', `git stopped halfway:\n${reason}\nThese files could not be put back:\n${problems.join('\n')}\nTheir earlier contents are in ${backupDir} (files.json lists the names). Do not delete that folder before you have them back`);
     }
-    fs.rmSync(backupDir, { recursive: true, force: true });
-    throw relayError('apply', `git could not write every file, so all of them were put back as they were:\n${reason}`);
+    const replaced = saved.some((entry) => fs.existsSync(`${entry.copy}.replaced`));
+    if (!replaced) {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
+    throw relayError('apply', `git could not write every file, so all of them were put back as they were:\n${reason}${replaced ? `\nWhat was in the changed files before that is kept in ${backupDir}, in case something else saved to them meanwhile. Delete it when you do not need it` : ''}`);
   }
   fs.rmSync(backupDir, { recursive: true, force: true });
-  return { links: /^(?:new file mode|new mode) 120000$/m.test(patch.toString('latin1')) };
+  return { links: /^(?:new file mode|new mode|index [0-9a-f]+\.\.[0-9a-f]+) 120000$/m.test(patch.toString('latin1')) };
 }

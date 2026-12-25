@@ -876,7 +876,7 @@ Commands marked "yes" in the read-only column write nothing and can be run at an
 | workflow (preview) | `agent-layers board [run-id]` | Shows workflow runs and relay jobs with their tool calls in the terminal | yes |
 | relay (preview) | `agent-layers relay add <name> --host <user@address>` | connect another PC over SSH and store it | no |
 | relay (preview) | `agent-layers relay send <name> "<prompt>"` | send work to Codex on another PC and get the answer | no |
-| relay (preview) | `agent-layers relay result <job>` | get the result of a job you sent | yes |
+| relay (preview) | `agent-layers relay result <job>` | get the result of a job you sent | no (keeps the live record) |
 | relay (preview) | `agent-layers relay patch <job>` | show the code changes; `--apply` applies them to your repository | yes (except `--apply` and `--out`) |
 | relay (preview) | `agent-layers relay cancel <job>` / `clean <job>` | stop a job or remove its files | no |
 | relay (preview) | `agent-layers relay list` / `remove <name>` | show stored PCs and sent jobs, or forget a PC | only `list` |

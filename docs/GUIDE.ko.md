@@ -876,7 +876,7 @@ npm install --global agent-layers
 | workflow (preview) | `agent-layers board [run-id]` | workflow 실행과 relay 작업의 도구 호출을 터미널에 보여 줍니다 | 예 |
 | relay (preview) | `agent-layers relay add <이름> --host <계정@주소>` | 다른 PC를 SSH로 연결하고 등록합니다 | 아니요 |
 | relay (preview) | `agent-layers relay send <이름> "<프롬프트>"` | 다른 PC의 Codex에게 작업을 보내고 답변을 받습니다 | 아니요 |
-| relay (preview) | `agent-layers relay result <작업 번호>` | 보낸 작업의 결과를 받습니다 | 예 |
+| relay (preview) | `agent-layers relay result <작업 번호>` | 보낸 작업의 결과를 받습니다 | 아니요 (진행 기록을 저장) |
 | relay (preview) | `agent-layers relay patch <작업 번호>` | 바뀐 코드를 보여 줍니다. `--apply`를 붙이면 내 저장소에 적용합니다 | 예 (`--apply`, `--out` 제외) |
 | relay (preview) | `agent-layers relay cancel <작업 번호>` / `clean <작업 번호>` | 작업을 중단하거나 작업 파일을 지웁니다 | 아니요 |
 | relay (preview) | `agent-layers relay list` / `remove <이름>` | 등록한 PC와 보낸 작업을 보여 주거나 PC 등록을 지웁니다 | `list`만 예 |

@@ -11,8 +11,8 @@ export function progressFile(jobsDir, id) {
   return path.join(jobsDir, `${id}.progress.jsonl`);
 }
 
-function readRows(file) {
-  return (readText(file)?.text || '').split('\n').filter(Boolean).flatMap((line) => {
+function readRows(text) {
+  return text.split('\n').filter(Boolean).flatMap((line) => {
     try {
       return [JSON.parse(line)];
     } catch {
@@ -23,7 +23,8 @@ function readRows(file) {
 
 export function openProgress(jobsDir, { id, sentAt }) {
   const file = progressFile(jobsDir, id);
-  const stored = readRows(file);
+  const text = readText(file)?.text || '';
+  const stored = readRows(text);
   const seen = { last: Math.max(0, ...stored.map((row) => row.n || 0)), started: stored.length > 0, ended: stored.some((row) => row.phase === 'end') };
   let broken = false;
   const write = (fn) => {
@@ -34,13 +35,20 @@ export function openProgress(jobsDir, { id, sentAt }) {
       fn();
     } catch (err) {
       broken = true;
+      if (err.code === 'ENOENT') {
+        return;
+      }
       warn(`the board cannot show this job, because its progress was not saved: ${err.message}`);
     }
   };
-  const append = (row) => write(() => fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 }));
+  let gap = text === '' || text.endsWith('\n') ? '' : '\n';
+  const append = (row, flag = fs.constants.O_WRONLY | fs.constants.O_APPEND) => write(() => {
+    fs.writeFileSync(file, `${gap}${JSON.stringify(row)}\n`, { mode: 0o600, flag });
+    gap = '';
+  });
   const accepted = () => {
     if (!seen.started) {
-      append({ phase: 'accepted', at: Date.parse(sentAt) });
+      append({ phase: 'accepted', at: Date.parse(sentAt) }, 'a');
       seen.started = true;
     }
   };
@@ -71,7 +79,7 @@ export function openProgress(jobsDir, { id, sentAt }) {
         return;
       }
       accepted();
-      append({ phase: 'end', at: Date.now(), state: view.state, seconds: view.seconds ?? null, outputTokens: view.usage?.output_tokens ?? null });
+      append({ phase: 'end', at: Date.now(), state: view.state, seconds: view.seconds ?? null, outputTokens: Number.isFinite(view.usage?.output_tokens) ? view.usage.output_tokens : null });
       seen.ended = true;
     },
   };
