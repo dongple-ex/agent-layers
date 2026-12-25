@@ -110,6 +110,21 @@ test('workflow provider: role arguments replace the shared arguments for that ro
   assert.equal(reviewer.argv.includes('--reviewing'), true);
 });
 
+test('workflow provider: the caller can change the arguments of a role, and the policy stays as it is', async (t) => {
+  const s = setup(t);
+  const marker = path.join(s.dir, 'marker.cjs');
+  fs.writeFileSync(marker, "require('node:fs').appendFileSync(__filename + '.log', 'x');\n");
+  const { policy } = normalizePolicy({ ...s.policy, provider: { ...s.policy.provider, roleArgs: { reviewer: [FAKE_AI, '--reviewing', ...s.fakeArgs.slice(1)] } } });
+  const before = structuredClone(policy);
+  const asked = [];
+  const provider = createProvider({ policy, cwd: s.dir, callArgs: (command, args) => { asked.push([command, args]); return ['--require', marker, ...args]; } });
+  await provider.call(REQUEST);
+  await provider.call({ ...REQUEST, role: 'reviewer' });
+  assert.equal(fs.readFileSync(`${marker}.log`, 'utf8'), 'xx');
+  assert.deepEqual(asked, [[process.execPath, policy.provider.args], [process.execPath, policy.provider.roleArgs.reviewer]]);
+  assert.deepEqual(policy, before);
+});
+
 test('workflow provider: an arbiter call uses the planner arguments', async (t) => {
   const s = setup(t);
   const scenario = s.fakeArgs.slice(1);

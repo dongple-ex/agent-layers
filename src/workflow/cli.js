@@ -19,10 +19,10 @@ const EXIT_CODES = {
 const COMMANDS = { validate: cmdValidate, status: cmdStatus, report: cmdReport };
 const RUN_COMMANDS = ['run', 'resume'];
 const FLAG_KINDS = { json: 'switch', quiet: 'switch', q: 'switch', home: 'value', source: 'value' };
-const RUN_FLAG_KINDS = { ...FLAG_KINDS, yes: 'switch', y: 'switch', path: 'value' };
+const RUN_FLAG_KINDS = { ...FLAG_KINDS, yes: 'switch', y: 'switch', path: 'value', 'no-board': 'switch' };
 const RESUME_FLAG_KINDS = { ...RUN_FLAG_KINDS, 'add-agent-calls': 'value', 'add-seconds': 'value' };
 const PLAN_FLAG_KINDS = { ...RUN_FLAG_KINDS, 'goal-file': 'value', config: 'value' };
-const PLAN_USAGE = 'usage: agent-layers workflow plan --goal-file <file> --config <file> [--path <repo>] [--yes] [--json]';
+const PLAN_USAGE = 'usage: agent-layers workflow plan --goal-file <file> --config <file> [--path <repo>] [--yes] [--json] [--no-board]';
 
 export function exitCodeFor(err) {
   return err && Object.prototype.hasOwnProperty.call(EXIT_CODES, err.code) ? EXIT_CODES[err.code] : 1;
@@ -36,18 +36,18 @@ function reportWorkflowError(err) {
   return exitCodeFor(err);
 }
 
-async function startCommand(ctx, flags, sub, runId, confirm) {
+async function startCommand(ctx, flags, sub, runId, { confirm, board }) {
   try {
     if (sub === 'cancel') {
       return await cmdCancel(ctx, flags, runId);
     }
-    return await (sub === 'plan' ? cmdPlan(ctx, flags, { confirm }) : cmdRun(ctx, flags, runId, { confirm, resume: sub === 'resume' }));
+    return await (sub === 'plan' ? cmdPlan(ctx, flags, { confirm, board }) : cmdRun(ctx, flags, runId, { confirm, board, resume: sub === 'resume' }));
   } catch (err) {
     return reportWorkflowError(err);
   }
 }
 
-export function workflowCommand(ctx, flags, positional, { confirm } = {}) {
+export function workflowCommand(ctx, flags, positional, { confirm, board } = {}) {
   const [sub, runId, ...extra] = positional;
   if (sub === 'cancel') {
     const issue = !runId || extra.length > 0 ? 'one run id is needed' : flagProblem(flags, FLAG_KINDS);
@@ -55,7 +55,7 @@ export function workflowCommand(ctx, flags, positional, { confirm } = {}) {
       error(`${issue}. usage: agent-layers workflow cancel <run-id> [--json]`);
       return 2;
     }
-    return startCommand(ctx, flags, sub, runId, confirm);
+    return startCommand(ctx, flags, sub, runId, { confirm, board });
   }
   if (sub === 'plan') {
     const issue = flagProblem(flags, PLAN_FLAG_KINDS) || (positional.length > 1 ? 'workflow plan takes no run id' : null) || (typeof flags['goal-file'] !== 'string' ? 'missing --goal-file' : null) || (typeof flags.config !== 'string' ? 'missing --config' : null);
@@ -63,15 +63,15 @@ export function workflowCommand(ctx, flags, positional, { confirm } = {}) {
       error(`${issue}. ${PLAN_USAGE}`);
       return 2;
     }
-    return startCommand(ctx, flags, sub, null, confirm);
+    return startCommand(ctx, flags, sub, null, { confirm, board });
   }
   if (RUN_COMMANDS.includes(sub)) {
     const issue = !runId || extra.length > 0 ? 'one run id is needed' : flagProblem(flags, sub === 'resume' ? RESUME_FLAG_KINDS : RUN_FLAG_KINDS);
     if (issue) {
-      error(`${issue}. usage: agent-layers workflow ${sub} <run-id>${sub === 'resume' ? ' [--add-agent-calls <n>] [--add-seconds <n>]' : ''} [--path <repo>] [--yes] [--json]`);
+      error(`${issue}. usage: agent-layers workflow ${sub} <run-id>${sub === 'resume' ? ' [--add-agent-calls <n>] [--add-seconds <n>]' : ''} [--path <repo>] [--yes] [--json] [--no-board]`);
       return 2;
     }
-    return startCommand(ctx, flags, sub, runId, confirm);
+    return startCommand(ctx, flags, sub, runId, { confirm, board });
   }
   if (!Object.prototype.hasOwnProperty.call(COMMANDS, sub)) {
     error(`${sub ? `unknown workflow command "${sub}"` : 'missing workflow command'}. Run "agent-layers help".`);

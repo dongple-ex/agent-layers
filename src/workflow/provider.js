@@ -108,17 +108,18 @@ export function readResultJson(output) {
   return open < 0 ? undefined : parseJson(text.slice(open + FENCE_OPEN.length, close));
 }
 
-export function createProvider({ policy, cwd, signal = null, retryDelayMs = DEFAULT_RETRY_DELAY_MS, onDiagnostic = () => {}, track = null, plan = null, onCall = () => {}, onResult = () => {} }) {
+export function createProvider({ policy, cwd, signal = null, retryDelayMs = DEFAULT_RETRY_DELAY_MS, onDiagnostic = () => {}, track = null, plan = null, onCall = () => {}, onResult = () => {}, callArgs = (command, args) => args }) {
   if (policy.schemaVersion === 2) {
-    return createAssignedProvider({ policy, cwd, signal, retryDelayMs, onDiagnostic, track, plan, onCall, onResult });
+    return createAssignedProvider({ policy, cwd, signal, retryDelayMs, onDiagnostic, track, plan, onCall, onResult, callArgs });
   }
   const { command, args, roleArgs } = policy.provider;
   const env = providerEnv(policy);
   return {
     async call(request) {
+      const ownArgs = roleArgs[commandRole(request.role)] || args;
       const r = await runTracked(track, { role: request.role, stepId: request.stepId, attempt: request.attempt }, {
         file: command,
-        args: roleArgs[commandRole(request.role)] || args,
+        args: callArgs(command, ownArgs),
         cwd,
         env,
         input: buildPrompt(request),
@@ -190,14 +191,14 @@ function responseMetadata(envelope, profile) {
   return metadata;
 }
 
-function createAssignedProvider({ policy, cwd, signal, retryDelayMs, track, plan, onCall, onResult }) {
+function createAssignedProvider({ policy, cwd, signal, retryDelayMs, track, plan, onCall, onResult, callArgs }) {
   return {
     async call(request) {
       const { agentId, profile } = assignedAgent(policy, request, plan);
       const prompt = assignmentPrompt(request, policy);
       const repair = Object.hasOwn(request, 'unreadableAnswer') ? { resultRepair: request.unreadableAnswer.repair } : {};
       const tag = { role: request.role, stepId: request.stepId, attempt: request.attempt, ...repair, agentId, inputHash: sha256(prompt), argsTemplateHash: sha256(JSON.stringify(profile.args)) };
-      const args = profile.args.map((arg) => arg === '{{model}}' ? profile.model : arg === '{{prompt}}' ? prompt : arg);
+      const args = callArgs(profile.command, profile.args).map((arg) => arg === '{{model}}' ? profile.model : arg === '{{prompt}}' ? prompt : arg);
       onCall(tag);
       let r;
       const started = Date.now();

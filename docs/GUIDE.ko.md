@@ -587,6 +587,43 @@ agent-layers workflow report <run-id>
 
 ⚠️ `--force` 삭제는 가져오지 않은 변경까지 지웁니다. 지운 코드는 복구할 수 없습니다.
 
+### 터미널에서 실행 보기
+
+`agent-layers board`는 workflow 실행을 터미널에 그려 보여 줍니다. 저장된 기록을 읽기만 하며 실행을 바꾸지 않습니다.
+
+```sh
+agent-layers board
+agent-layers board <run-id> --private
+agent-layers board --once
+agent-layers board <run-id> --open
+```
+
+- 단계는 plan, prepare, code, check, review, audit입니다. 단계마다 상태, 걸린 시간, 다시 한 횟수(`loop`)가 나옵니다.
+- 고른 실행의 현재 단계에는 작은 캐릭터가 서서 지금 하는 일을 보여 줍니다. 모양과 색은 정책에 적힌 모델의 회사(Claude, Codex, Grok, Gemini)를 따르고, AI를 쓰지 않는 준비와 검사 단계에는 `Checkbot`이 섭니다. 계획을 만드는 동안에는 정책을 아직 읽을 수 없어 첫 도구 기록이 나올 때까지 `AI`로 보입니다. 도구별 동작은 아래의 도구 기록이 있을 때만 나옵니다. 256색, 70칸, 24줄(상세 화면은 30줄) 이상인 터미널에서 보입니다.
+- 위·아래 키로 실행을 고르고, Enter로 도구 호출까지 나오는 상세 화면을 엽니다. 왼쪽·오른쪽 키는 탭을 바꾸고, Esc는 돌아가고, `q`는 끝냅니다.
+- 기본 화면에는 AI의 회사와 도구 종류, 성공 여부, 시간만 나옵니다. `--private`을 붙이면 도구 이름과, 비밀값처럼 보이는 부분을 가린 명령·파일 이름, 마지막 오류가 나옵니다. 모든 비밀값을 가린다고 보장하지 않으므로 화면을 공유할 때는 붙이지 않습니다.
+- `--open`은 새 터미널 창에 화면을 엽니다. Windows에서만 되며, 다른 환경에서는 직접 실행할 명령을 알려 줍니다. `workflow run`과 `resume`은 시작을 확인하기 전에 이 명령들을 출력합니다.
+- `--once`는 한 번 출력하고 끝내고, `--json`은 같은 내용을 JSON으로 출력합니다. 최근 실행 20건을 보여 주며 `--limit <n>`으로 바꿉니다.
+- `no tool records`는 도구를 쓰지 않았거나 기록이 없다는 뜻입니다. 둘은 구분되지 않습니다.
+- 도구에 붙는 `no-result`는 거부된 도구처럼 끝난 기록이 없다는 뜻입니다. 같은 AI 응답에서 함께 부른 도구가 모두 끝나면 나옵니다.
+- 정책에 `worktreeRoot`를 처음 쓸 때는 `--worktree-root <폴더>`를 붙여야 그 폴더의 계획 중 상태가 보입니다.
+- 중단과 재개 버튼은 없습니다. 상세 화면에 나오는 명령을 복사해서 실행합니다.
+- `PLAN FAILED`는 보드를 켜 둔 동안 실패한 계획에만 나옵니다. 계획 프로세스가 강제로 끝나면 폴더가 남아 계속 `PLANNING`으로 보이며, 30분이 지나면 확인하라는 표시가 붙습니다.
+
+Claude Code와 Codex의 도구 호출은 따로 설정하지 않아도 기록됩니다. `workflow plan`, `run`, `resume`이 이 AI들을 실행할 때 그 호출에만 hook을 붙입니다. Claude Code에는 hook만 든 플러그인 폴더를 `--plugin-dir`로, Codex에는 hook 설정을 `-c`로 붙입니다.
+
+- 정책의 `args`와 사용자의 Claude Code·Codex 설정은 바꾸지 않습니다. Claude Code 정책에 `--settings`가 있어도 그 설정과 hook은 그대로 적용됩니다. 이미 만든 계획에도 적용됩니다.
+- hook은 도구 이름, 시각, 가린 요약을 `~/.agent-layers/board/tools/`에 남기고, 도구가 출력한 내용은 남기지 않습니다. 이 기록은 자동으로 지워지지 않습니다.
+- 기록하지 않으려면 `plan`, `run`, `resume`에 각각 `--no-board`를 붙입니다.
+- Claude Code는 정책의 `command`가 `claude`를 직접 실행하지 않거나, 버전이 2.1.119보다 낮거나, `--bare`나 `--safe-mode`를 쓰면 붙이지 않습니다. 설정에 `disableAllHooks`가 있으면 기록되지 않습니다.
+- 회사 관리 설정이 `--plugin-dir`를 막아 Claude Code가 시작되지 않으면 `--no-board`를 붙입니다.
+- Codex는 검토하지 않은 hook을 실행하지 않으므로, agent-layers가 보드의 hook만 그 호출에서 신뢰한다고 표시합니다. 이 표시는 Codex 설정에 저장되지 않고 다른 hook에는 적용되지 않습니다. 시작할 때 `codex app-server`에 hook 목록을 한 번 묻습니다. AI 호출은 아닙니다.
+- Codex에서는 도구를 하나 쓸 때마다 시간이 더 걸립니다. Windows PC 한 대에서 잰 값은 약 0.6~0.7초입니다.
+- Codex는 명령이 실패했는지 hook에 알려 주지 않으므로 끝난 도구를 `ended`(결과 모름)로 표시합니다. 걸린 시간에는 hook이 쓴 시간이 섞입니다. 거부된 도구는 그 AI 호출이 끝난 뒤에 `no-result`로 바뀝니다.
+- 정책의 `command`가 `codex`도 아니고 `node`와 `codex.js`도 아니거나, `args`에 `-c hooks...`처럼 hook 설정이 이미 있으면 Codex에 붙이지 않고 이유를 알립니다.
+
+Grok, Antigravity(`agy`), Gemini CLI의 도구 호출은 기록하지 않습니다. 사용자의 설정을 바꾸지 않고 한 호출에만 hook을 붙이는 방법을 찾지 못했기 때문이며, 시작할 때 이 이유를 알립니다. hook 기록이 없는 실행은 Claude Code가 이 PC에 남긴 세션 기록에서 읽습니다. 세션 기록은 Claude Code의 내부 형식이라 버전이 바뀌면 읽지 못할 수 있습니다.
+
 ### 보장하지 않는 범위
 
 `workflow report`가 출력하는 `not guaranteed` 목록과 같은 내용입니다.
@@ -822,6 +859,7 @@ npm install --global agent-layers
 | workflow (preview) | `agent-layers workflow report <run-id>` | 검사 결과, 산출물, 남은 단계, 보장하지 않는 범위를 보여 줍니다 | 예 |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | 멈춘 실행을 이어 갑니다 | 아니요 |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | 진행 중인 실행에 중단을 요청하고 결과를 기다립니다 | 아니요 |
+| workflow (preview) | `agent-layers board [run-id]` | 실행의 단계와 도구 호출을 터미널에 보여 줍니다 | 예 |
 | relay (preview) | `agent-layers relay add <이름> --host <계정@주소>` | 다른 PC를 SSH로 연결하고 등록합니다 | 아니요 |
 | relay (preview) | `agent-layers relay send <이름> "<프롬프트>"` | 다른 PC의 Codex에게 작업을 보내고 답변을 받습니다 | 아니요 |
 | relay (preview) | `agent-layers relay result <작업 번호>` | 보낸 작업의 결과를 받습니다 | 예 |

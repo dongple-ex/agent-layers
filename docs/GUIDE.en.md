@@ -587,6 +587,43 @@ The comments in the example file explain `setup`, `baseline`, `inputs` and `fail
 
 ⚠️ `--force` also deletes changes you did not take, and the deleted code cannot be recovered.
 
+### Watching runs in the terminal
+
+`agent-layers board` draws workflow runs in the terminal. It only reads the stored records and does not change a run.
+
+```sh
+agent-layers board
+agent-layers board <run-id> --private
+agent-layers board --once
+agent-layers board <run-id> --open
+```
+
+- The stations are plan, prepare, code, check, review and audit. Each shows its state, the time spent and how often it was done again (`loop`).
+- A small character stands at the current station of the selected run and shows what it is doing. Its shape and color follow the maker of the model in the policy (Claude, Codex, Grok, Gemini); `Checkbot` stands for setup and checks, which use no AI. While a plan is being made it is `AI` until the first tool record, because the policy cannot be read yet. What it does with tools is shown only with the tool records below. It needs a terminal with 256 colors, 70 columns and 24 rows (30 rows in the details).
+- Up and down select a run, and Enter opens its details with the tool calls. Left and right change the tab, Esc goes back and `q` quits.
+- By default only the maker of the AI and the kind of each tool, its result and its time are shown. `--private` adds tool names, commands and file names with secret-looking parts masked, and the last error. Masking does not promise to catch every secret, so leave it off when you share the screen.
+- `--open` shows the board in a new terminal window. It works only on Windows; elsewhere it prints the command to run yourself. `workflow run` and `resume` print these commands before they ask to start.
+- `--once` prints one view and exits, and `--json` prints the same as JSON. The latest 20 runs are shown; change that with `--limit <n>`.
+- `no tool records` means the call used no tools or they were not recorded; the board cannot tell which.
+- `no-result` on a tool means it has no end record, for example because it was refused. It appears once the other tools of the same AI response are done.
+- The first time a policy uses `worktreeRoot`, add `--worktree-root <dir>` to see planning in that folder.
+- There are no stop or resume buttons. Copy the commands shown in the details.
+- `PLAN FAILED` is shown only for a plan that failed while the board was open. If the planning process is killed, its folder stays and it keeps showing `PLANNING`; after 30 minutes the board asks you to check it.
+
+Tool calls of Claude Code and Codex are recorded without any setup. When `workflow plan`, `run` or `resume` starts one of them, it adds hooks to that call only: for Claude Code a plugin folder that holds only hooks, with `--plugin-dir`, and for Codex the hook settings, with `-c`.
+
+- The `args` in the policy and your own Claude Code and Codex settings are not changed. A `--settings` in a Claude Code policy and its hooks keep working. Plans that are already stored are recorded too.
+- The hook stores tool names, times and masked summaries under `~/.agent-layers/board/tools/`, not what a tool printed. These records are not removed automatically.
+- To record nothing, add `--no-board` to each `plan`, `run` and `resume`.
+- For Claude Code the hook is left out when the `command` in the policy does not start `claude` directly, when its version is older than 2.1.119, and with `--bare` or `--safe-mode`. Settings with `disableAllHooks` record nothing.
+- If managed settings of your organization block `--plugin-dir` and Claude Code does not start, add `--no-board`.
+- Codex does not run a hook that nobody reviewed, so agent-layers marks the hooks of the board, and no others, as trusted for that call. The mark is not saved in your Codex settings. At the start it asks `codex app-server` once for its list of hooks; this is not an AI call.
+- With Codex each tool call takes longer: about 0.6 to 0.7 seconds, measured on one Windows PC.
+- Codex does not tell a hook whether a command failed, so a finished tool shows `ended` (result unknown). Its duration includes the time of the hooks. A refused tool changes to `no-result` when that AI call ends.
+- For Codex the hooks are left out, with a reason, when the `command` in the policy is neither `codex` nor `node` with `codex.js`, and when the `args` already set hooks, for example with `-c hooks...`.
+
+Tool calls of Grok, Antigravity (`agy`) and Gemini CLI are not recorded, because no way was found to add a hook to a single call without changing your own settings. The command says so at the start. For a run without hook records, the board reads the session logs Claude Code keeps on this PC. Those logs are an internal format of Claude Code, so a new version may make them unreadable.
+
 ### What is not guaranteed
 
 This is the same as the `not guaranteed` list printed by `workflow report`.
@@ -822,6 +859,7 @@ Commands marked "yes" in the read-only column write nothing and can be run at an
 | workflow (preview) | `agent-layers workflow report <run-id>` | Shows check results, artifacts, remaining steps and what is not guaranteed | yes |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | Continues a stopped run | no |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | Asks a running run to stop and waits for the result | no |
+| workflow (preview) | `agent-layers board [run-id]` | Shows the stations and tool calls of runs in the terminal | yes |
 | relay (preview) | `agent-layers relay add <name> --host <user@address>` | connect another PC over SSH and store it | no |
 | relay (preview) | `agent-layers relay send <name> "<prompt>"` | send work to Codex on another PC and get the answer | no |
 | relay (preview) | `agent-layers relay result <job>` | get the result of a job you sent | yes |

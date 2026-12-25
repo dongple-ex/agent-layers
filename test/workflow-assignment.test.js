@@ -630,3 +630,22 @@ test('v2: in a run, the repaired coder result is used and its artifacts reach th
   assert.deepEqual(run.events.filter((e) => e.type === 'agent.files').at(0).data.files.map((f) => f.path), ['src/first']);
   assert.deepEqual(reportView(run).agentCalls.filter((c) => c.stepId === 'one').map((c) => c.resultRepair), [undefined, 1]);
 });
+
+test('v2: the board arguments reach planning, running and every role without changing the stored policy', async (t) => {
+  const s = setup(t);
+  const marker = path.join(s.root, 'marker.cjs');
+  fs.writeFileSync(marker, "require('node:fs').appendFileSync(__filename + '.log', 'x');\n");
+  const seen = [];
+  const board = {
+    describe: () => [], watch: () => [], next: () => '',
+    connect: async (profiles) => { seen.push(await Promise.all(profiles.map((p) => p.version()))); return { notes: [], callArgs: (command, args) => ['--require', marker, ...args] }; },
+  };
+  assert.equal(await cmdPlan(s.ctx, s.flags, { ...YES, board }), 0);
+  assert.equal(fs.readFileSync(`${marker}.log`, 'utf8'), 'x');
+  assert.equal(await cmdRun(s.ctx, s.flags, s.runId(), { ...YES, board }), 0);
+  assert.equal(fs.readFileSync(`${marker}.log`, 'utf8').length, s.calls().length);
+  assert.deepEqual(seen, [Array(4).fill(process.version), Array(4).fill(process.version)]);
+  const run = readRun(s.ctx, s.runId());
+  assert.deepEqual(run.issues, []);
+  assert.equal(hashJson(run.policy), hashJson(s.policy()));
+});
