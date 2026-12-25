@@ -23,8 +23,19 @@ function patchedPaths(repo, patch) {
   return paths;
 }
 
+function statOrNull(read, file) {
+  try {
+    return read(file);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+      return null;
+    }
+    throw err;
+  }
+}
+
 function readEntry(file) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  const stat = statOrNull(fs.lstatSync, file);
   if (!stat) {
     return { kind: 'none' };
   }
@@ -43,7 +54,7 @@ function sameEntry(before, file, copy) {
 }
 
 function isFolder(dir) {
-  return Boolean(fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory());
+  return Boolean(statOrNull(fs.statSync, dir)?.isDirectory());
 }
 
 function missingParents(repo, file) {
@@ -121,7 +132,13 @@ export function applyPatch(repo, patch, backupDir) {
   if (check.code !== 0) {
     throw relayError('no_fit', `the changes do not fit this working tree, so nothing was changed:\n${check.stderr.trim()}`);
   }
-  const saved = saveCopies(repo, paths, backupDir);
+  let saved;
+  try {
+    saved = saveCopies(repo, paths, backupDir);
+  } catch (err) {
+    fs.rmSync(backupDir, { recursive: true, force: true });
+    throw relayError('apply', `cannot keep a copy of the files first, so nothing was changed: ${err.message}`);
+  }
   const applied = git(repo, ['apply', '--whitespace=nowarn', '-'], patch);
   if (applied.code !== 0) {
     const reason = applied.stderr.trim() || applied.error?.message || `git ended with code ${applied.code}`;
