@@ -68,16 +68,16 @@ function isFolder(dir) {
 
 function missingParents(repo, file) {
   const missing = [];
-  for (let dir = path.dirname(file); dir.length > repo.length && !isFolder(dir); dir = path.dirname(dir)) {
+  for (let dir = path.dirname(file); dir.length > repo.length && (!isFolder(dir) || isBehindLink(repo, dir)); dir = path.dirname(dir)) {
     missing.push(dir);
   }
   return missing;
 }
 
-function parentModes(repo, file) {
+function folderModes(repo, file) {
   const modes = [];
-  for (let dir = path.dirname(file); dir.length > repo.length; dir = path.dirname(dir)) {
-    if (isFolder(dir)) {
+  for (let dir = file; dir.length > repo.length; dir = path.dirname(dir)) {
+    if (isFolder(dir) && !isBehindLink(repo, dir)) {
       modes.push({ dir, mode: fs.statSync(dir).mode & 0o7777 });
     }
   }
@@ -93,7 +93,7 @@ function saveCopies(repo, paths, backupDir) {
     if (before.kind === 'file') {
       fs.copyFileSync(file, copy);
     }
-    return { repo, name, file, copy, before, newDirs: missingParents(repo, file), modes: parentModes(repo, file) };
+    return { repo, name, file, copy, before, newDirs: missingParents(repo, file), modes: folderModes(repo, file) };
   });
   fs.writeFileSync(path.join(backupDir, 'files.json'), JSON.stringify({ repo, files: saved.map(({ name, before }, i) => ({ copy: String(i), name, ...before })) }, null, 2), { mode: 0o600 });
   return saved;

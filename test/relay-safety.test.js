@@ -77,6 +77,7 @@ test('relay patch: a folder that turns into a file is put back too', (t) => {
   git(env.local, 'commit', '-qm', 'files');
   fs.rmSync(path.join(env.local, 'swap'), { recursive: true });
   fs.writeFileSync(path.join(env.local, 'swap'), 'a file now\n');
+  fs.writeFileSync(path.join(env.local, 'blank'), 'a file now\n');
   fs.writeFileSync(path.join(env.local, 'z.bad'), 'new\n');
   git(env.local, 'add', '-A');
   const patch = spawnSync('git', ['diff', '--cached', '--binary', '--no-renames'], { cwd: env.local }).stdout;
@@ -84,11 +85,14 @@ test('relay patch: a folder that turns into a file is put back too', (t) => {
   git(env.local, 'config', 'filter.bad.clean', 'cat');
   git(env.local, 'config', 'filter.bad.smudge', 'false');
   git(env.local, 'config', 'filter.bad.required', 'true');
+  fs.mkdirSync(path.join(env.local, 'blank'));
+  fs.chmodSync(path.join(env.local, 'blank'), 0o700);
   fs.chmodSync(path.join(env.local, 'swap'), 0o700);
   const { mode } = fs.statSync(path.join(env.local, 'swap'));
   assert.throws(() => applyPatch(env.local, patch, path.join(env.root, 'backup')), /all of them were put back/);
   assert.equal(read(env.local, 'swap', 'in.txt').trim(), 'inside');
   assert.equal(fs.statSync(path.join(env.local, 'swap')).mode, mode);
+  assert.equal(fs.statSync(path.join(env.local, 'blank')).mode, mode);
   assert.equal(read(env.local, 'z.bad').trim(), 'old');
 });
 
@@ -96,6 +100,8 @@ test('relay patch: a link that turns into a folder is put back too, and what it 
   const env = setup(t);
   fs.mkdirSync(path.join(env.local, 'real'));
   fs.writeFileSync(path.join(env.local, 'real', 'in.txt'), 'real\n');
+  fs.mkdirSync(path.join(env.local, 'real', 'deep'));
+  fs.writeFileSync(path.join(env.local, 'real', 'deep', 'in.txt'), 'real\n');
   fs.symlinkSync('real', path.join(env.local, 'swap'));
   fs.writeFileSync(path.join(env.local, 'z.bad'), 'old\n');
   fs.writeFileSync(path.join(env.local, '.gitattributes'), '*.bad filter=bad\n');
@@ -104,6 +110,8 @@ test('relay patch: a link that turns into a folder is put back too, and what it 
   fs.rmSync(path.join(env.local, 'swap'));
   fs.mkdirSync(path.join(env.local, 'swap'));
   fs.writeFileSync(path.join(env.local, 'swap', 'in.txt'), 'new\n');
+  fs.mkdirSync(path.join(env.local, 'swap', 'deep'));
+  fs.writeFileSync(path.join(env.local, 'swap', 'deep', 'in.txt'), 'new\n');
   fs.writeFileSync(path.join(env.local, 'z.bad'), 'new\n');
   git(env.local, 'add', '-A');
   const patch = spawnSync('git', ['diff', '--cached', '--binary', '--no-renames'], { cwd: env.local }).stdout;
@@ -216,11 +224,24 @@ test('relay clean: a removal that stopped halfway is not continued, and can be f
   const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
   const lock = path.join(env.remoteRepo, '.git', 'refs', 'agent-layers', 'relay', `${view.id}.lock`);
   fs.writeFileSync(lock, '');
-  assert.equal(env.cli(['clean', view.id]).code, 1);
-  assert.match(env.send(['--continue', view.id], { input: 'x' }).stderr, /is being removed/);
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(env.cli(['clean', view.id]).code, 1);
+    assert.match(env.send(['--continue', view.id], { input: 'x' }).stderr, /is being removed/);
+  }
   fs.rmSync(lock);
   assert.equal(env.cli(['clean', view.id]).code, 0);
   assert.deepEqual(fs.readdirSync(env.jobs), []);
+});
+
+test('relay clean: a start that died halfway leaves nothing in the repository', (t) => {
+  const env = added(t);
+  const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
+  const dir = path.join(env.jobs, view.id);
+  fs.rmSync(path.join(dir, 'job.json'));
+  const marker = path.join(dir, 'starting.json');
+  fs.writeFileSync(marker, JSON.stringify({ ...JSON.parse(read(marker)), ...DEAD }));
+  assert.equal(env.cli(['clean', view.id]).code, 0);
+  assert.doesNotMatch(git(env.remoteRepo, 'worktree', 'list'), new RegExp(view.id));
 });
 
 test('relay clean: a job that is still being sent is not forgotten', (t) => {
@@ -228,11 +249,15 @@ test('relay clean: a job that is still being sent is not forgotten', (t) => {
   const { view } = env.send([], { input: 'x' });
   const record = path.join(relayHome(env), 'jobs', `${view.id}.json`);
   fs.rmSync(path.join(env.jobs, view.id), { recursive: true });
-  fs.rmSync(path.join(relayHome(env), 'jobs', `${view.id}.progress.jsonl`));
   const job = JSON.parse(read(record));
+  assert.equal(job.senderPid, undefined);
   fs.writeFileSync(record, JSON.stringify({ ...job, senderPid: process.pid }));
   assert.match(env.cli(['clean', view.id]).stderr, /still being sent/);
   assert.ok(fs.existsSync(record));
+  const parent = env.send([], { input: 'x' }).view;
+  fs.writeFileSync(record, JSON.stringify({ ...job, parent: parent.id, senderPid: process.pid }));
+  assert.match(env.cli(['clean', parent.id]).stderr, /still being sent/);
+  assert.ok(fs.existsSync(path.join(env.jobs, parent.id)));
   fs.writeFileSync(record, JSON.stringify(job));
   assert.equal(env.cli(['clean', view.id]).code, 0);
 });
@@ -281,6 +306,15 @@ test('relay: a file sent earlier, deleted, made again and ignored stays in the p
   const env = added(t);
   const first = env.send(['--repo', 'repo', '--write'], { input: 'write new.txt one\n' }).view;
   const second = env.send(['--continue', first.id, '--write'], { input: 'delete new.txt\n' }).view;
+  const objects = path.join(env.jobs, first.id, 'objects');
+  const kept = new Set(spawnSync('git', ['ls-tree', '-r', '-t', '--object-only', second.tree], { cwd: env.remoteRepo, encoding: 'utf8', env: { ...process.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects } }).stdout.trim().split('\n').concat(second.tree));
+  for (const name of fs.readdirSync(objects).filter((dir) => /^[0-9a-f]{2}$/.test(dir))) {
+    for (const rest of fs.readdirSync(path.join(objects, name))) {
+      if (!kept.has(`${name}${rest}`)) {
+        fs.rmSync(path.join(objects, name, rest), { force: true });
+      }
+    }
+  }
   const third = env.send(['--continue', second.id, '--write'], { input: 'write new.txt again\nwrite .gitignore new.txt\nwrite other.txt x\nwrite .gitignore other.txt\n' }).view;
   for (const args of [[], ['--last']]) {
     const patch = env.cli(['patch', third.id, ...args]).stdout;

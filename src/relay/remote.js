@@ -8,6 +8,7 @@ const ID_RE = /^[0-9a-z][0-9a-z-]{0,63}$/;
 const SESSION_RE = /^[0-9A-Za-z][0-9A-Za-z-]{0,127}$/;
 const COMMIT_RE = /^[0-9a-f]{40,64}$/;
 const MAX_PATCH_BYTES = 20 * 1024 * 1024;
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
 const START_WAIT_MS = 10000;
 const CANCEL_WAIT_MS = 15000;
 const KILL_GRACE_MS = 3000;
@@ -142,6 +143,18 @@ function isOwnerAlive(dir, name) {
   return Boolean(owner) && isAlive(owner);
 }
 
+function createDirectly(file, value) {
+  try {
+    fs.writeFileSync(file, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch (err) {
+    if (err.code === 'EEXIST') {
+      return false;
+    }
+    throw err;
+  }
+}
+
 function createJson(file, value) {
   const whole = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(whole, JSON.stringify(value), { mode: 0o600 });
@@ -152,7 +165,10 @@ function createJson(file, value) {
     if (err.code === 'EEXIST') {
       return false;
     }
-    throw err;
+    if (!NO_HARD_LINKS.has(err.code)) {
+      throw err;
+    }
+    return createDirectly(file, value);
   } finally {
     fs.rmSync(whole, { force: true });
   }
@@ -222,12 +238,12 @@ function claimChain(id) {
     const chain = chainOf(id);
     const claim = path.join(jobDir(chain[chain.length - 1]), 'continued-by.json');
     if (createJson(claim, { cleaning: true })) {
-      return { chain, claim };
+      return { chain, claim, isNew: true };
     }
     const next = readJson(claim);
     if (next && (!next.id || !fs.existsSync(jobDir(next.id)))) {
       writeJson(claim, { cleaning: true });
-      return { chain, claim };
+      return { chain, claim, isNew: Boolean(next.id) };
     }
   }
 }
@@ -271,8 +287,7 @@ function opRefs(request) {
   return { repo, hasBase: hasCommit(repo, request.base), commits };
 }
 
-function prepareWorktree(request, dir) {
-  const repo = repoRoot(request.repo);
+function prepareWorktree(request, dir, repo) {
   if (!COMMIT_RE.test(request.base)) {
     fail('invalid', 'bad base commit');
   }
@@ -286,7 +301,6 @@ function prepareWorktree(request, dir) {
     fail('no_base', `commit ${request.base.slice(0, 12)} is not in ${repo}`);
   }
   git(repo, ['worktree', 'add', '--quiet', '--detach', path.join(dir, 'tree'), request.base]);
-  return repo;
 }
 
 function continueFrom(request) {
@@ -303,8 +317,7 @@ function continueFrom(request) {
     fail('busy', continuedBy ? `job ${request.parent} was already continued by ${continuedBy}; continue that one` : `job ${request.parent} is being removed`);
   }
   const parent = readJson(path.join(parentDir, 'job.json'));
-  const previousTree = parentState.tree || parent.previousTree || parent.base;
-  return { parent, session: parentState.session, previousTree, sentTrees: [...new Set([...(parent.sentTrees || []), parent.previousTree, previousTree])].filter((tree) => tree && tree !== parent.base) };
+  return { parent, session: parentState.session, previousTree: parentState.tree || parent.previousTree || parent.base };
 }
 
 function gitDirOf(folder) {
@@ -322,27 +335,26 @@ async function opStart(request) {
   const codex = resolveTool(request.codex || 'codex');
   fs.mkdirSync(jobsRoot(), { recursive: true, mode: 0o700 });
   fs.chmodSync(jobsRoot(), 0o700);
-  try {
-    fs.mkdirSync(dir, { mode: 0o700 });
-  } catch (err) {
-    if (err.code === 'EEXIST') {
-      fail('exists', `job ${request.id} already exists on this machine`);
-    }
-    throw err;
+  if (fs.existsSync(dir)) {
+    fail('exists', `job ${request.id} already exists on this machine`);
   }
+  const repo = request.repo && !request.parent ? repoRoot(request.repo) : null;
+  const fresh = path.join(jobsRoot(), `new-${request.id}`);
+  fs.mkdirSync(fresh, { mode: 0o700 });
+  writeJson(path.join(fresh, 'starting.json'), { ...me(), repo });
+  fs.renameSync(fresh, dir);
   const job = { id: request.id, write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
   let continued = false;
   try {
-    writeJson(path.join(dir, 'starting.json'), me());
     if (request.parent) {
       const from = continueFrom(request);
       continued = true;
       if (request.write && !from.parent.repo) {
         fail('invalid', 'write access needs a job that was started with a repository');
       }
-      Object.assign(job, { repo: from.parent.repo, base: from.parent.base, folder: from.parent.folder, session: from.session, previousTree: from.previousTree, sentTrees: from.sentTrees, gitDir: from.parent.gitDir || (from.parent.repo ? gitDirOf(from.parent.folder) : null) });
+      Object.assign(job, { repo: from.parent.repo, base: from.parent.base, folder: from.parent.folder, session: from.session, previousTree: from.previousTree, gitDir: from.parent.gitDir || (from.parent.repo ? gitDirOf(from.parent.folder) : null) });
     } else if (request.repo) {
-      const repo = prepareWorktree(request, dir);
+      prepareWorktree(request, dir, repo);
       Object.assign(job, { repo, base: request.base, folder: path.join(dir, 'tree'), gitDir: gitDirOf(path.join(dir, 'tree')) });
     } else if (request.dir) {
       job.folder = resolveFolder(request.dir);
@@ -357,9 +369,9 @@ async function opStart(request) {
     if (continued) {
       fs.rmSync(path.join(jobDir(request.parent), 'continued-by.json'), { force: true });
     }
-    if (request.repo) {
+    if (repo) {
       try {
-        dropGitTraces(repoRoot(request.repo), request.id);
+        dropGitTraces(repo, request.id);
       } catch (cleanupError) {
         err.message += ` (cleanup also failed: ${cleanupError.message})`;
       }
@@ -436,11 +448,13 @@ async function opCancel(request) {
   if (jobState(request.id).state === 'running') {
     const dir = jobDir(request.id);
     fs.writeFileSync(path.join(dir, 'cancel'), '', { mode: 0o600 });
-    if (fs.existsSync(path.join(dir, 'owner.json')) && !isOwnerAlive(dir, 'owner.json') && isOwnerAlive(dir, 'codex.json')) {
-      killTree(readJson(path.join(dir, 'codex.json')), 'SIGKILL');
+    for (const until = Date.now() + CANCEL_WAIT_MS; Date.now() < until && jobState(request.id).state === 'running'; await sleep(300)) {
+      if (fs.existsSync(path.join(dir, 'owner.json')) && !isOwnerAlive(dir, 'owner.json') && isOwnerAlive(dir, 'codex.json')) {
+        killTree(readJson(path.join(dir, 'codex.json')), 'SIGKILL');
+      }
     }
   }
-  const view = await opStatus({ id: request.id, waitSeconds: CANCEL_WAIT_MS / 1000 });
+  const view = jobState(request.id);
   if (view.state === 'running') {
     fail('still_running', `job ${request.id} did not stop within ${CANCEL_WAIT_MS / 1000} seconds`);
   }
@@ -451,7 +465,7 @@ function opClean(request) {
   if (!fs.existsSync(jobDir(request.id))) {
     fail('not_found', `no job ${request.id} on this machine`);
   }
-  const { chain, claim } = claimChain(request.id);
+  const { chain, claim, isNew } = claimChain(request.id);
   const notes = [];
   const tree = path.join(jobDir(chain[0]), 'tree');
   const hadTree = fs.existsSync(tree);
@@ -460,14 +474,14 @@ function opClean(request) {
     if (running) {
       fail('busy', `job ${running} is still running; cancel it first`);
     }
-    const { repo } = readJson(path.join(jobDir(chain[0]), 'job.json')) || {};
+    const { repo } = readJson(path.join(jobDir(chain[0]), 'job.json')) || readJson(path.join(jobDir(chain[0]), 'starting.json')) || {};
     if (repo && fs.existsSync(repo)) {
       dropGitTraces(repo, chain[0]);
     } else if (repo) {
       notes.push(`${repo} is not there any more, so its worktree entry for job ${chain[0]} was not removed`);
     }
   } catch (err) {
-    if (!hadTree || fs.existsSync(tree)) {
+    if (isNew && (!hadTree || fs.existsSync(tree))) {
       fs.rmSync(claim, { force: true });
     }
     throw err;
@@ -575,25 +589,28 @@ async function savePatches(job, dir, stopReason) {
     const previous = known ? job.previousTree : job.base;
     await step(['read-tree', previous]);
     await step(['add', '-A']);
-    const removedBefore = new Set();
-    for (const earlier of [job.base, ...(job.sentTrees || [])]) {
-      if (earlier !== previous && await hasTree(earlier)) {
-        const names = await step(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=D', earlier, previous]);
-        names.toString('utf8').split('\0').filter(Boolean).forEach((name) => removedBefore.add(name));
-      }
-    }
-    const madeAgain = [...removedBefore].filter((name) => isLeaf(job.folder, name));
+    const changedSinceBase = async (to) => (await step(['diff', '--name-only', '-z', '--no-renames', job.base, to])).toString('utf8').split('\0').filter(Boolean);
+    const sentFile = path.join(path.dirname(job.folder), 'sent.json');
+    const sent = new Set([...(readJson(sentFile) || []), ...await changedSinceBase(previous)]);
+    const madeAgain = [...sent].filter((name) => isLeaf(job.folder, name));
     if (madeAgain.length > 0) {
       await step(['--literal-pathspecs', 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], madeAgain.join('\0'));
     }
     const tree = (await step(['write-tree'])).toString('utf8').trim();
     const diff = (from) => step(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', from, tree]);
     const all = await diff(job.base);
+    const last = job.previousTree && !known ? null : await diff(previous);
+    const names = await changedSinceBase(tree);
+    const late = stopReason();
+    if (late) {
+      throw Object.assign(new Error(late), { relayCode: 'stopped' });
+    }
+    writeJson(sentFile, [...new Set([...sent, ...names])]);
     fs.writeFileSync(path.join(dir, 'all.patch'), all, { mode: 0o600 });
-    if (job.previousTree && !known) {
+    if (last === null) {
       return { tree, patchBytes: all.length, lastPatchError: 'git no longer has what the earlier job collected, so its changes cannot be left out. Run relay patch without --last' };
     }
-    fs.writeFileSync(path.join(dir, 'last.patch'), await diff(previous), { mode: 0o600 });
+    fs.writeFileSync(path.join(dir, 'last.patch'), last, { mode: 0o600 });
     return { tree, patchBytes: all.length };
   } finally {
     fs.rmSync(env.GIT_INDEX_FILE, { force: true });

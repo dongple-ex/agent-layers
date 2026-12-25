@@ -27,6 +27,7 @@ const JOB_RE = /^[0-9a-z][0-9a-z-]{0,63}$/;
 const TARGET_RE = /^(?:[A-Za-z_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.:-]*$/;
 const REMOTE_COMMAND_RE = /^[A-Za-z0-9/~][A-Za-z0-9._/~+-]*$/;
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+const SENDING_MS = 60 * 60000;
 const MAY_HAVE_STARTED = new Set(['E_RELAY_CONNECTION', 'E_RELAY_REMOTE', 'E_RELAY_NOT_STARTED']);
 const PROGRESS_WIDTH = 160;
 const DEFAULT_MINUTES = 60;
@@ -365,6 +366,8 @@ async function cmdSend(ctx, flags, name, inline) {
     fs.rmSync(file, { force: true });
     throw err;
   }
+  const { senderPid, ...sent } = job;
+  writeStored(file, sent);
   const progress = openProgress(jobsDir(ctx), job);
   progress.accepted();
   if (flags['no-wait']) {
@@ -510,8 +513,8 @@ function connectedJobs(ctx, id) {
 }
 
 function isBeingSent(ctx, id) {
-  const senderPid = storedJobs(ctx).find((job) => job.id === id)?.senderPid;
-  if (!senderPid || fs.existsSync(progressFile(jobsDir(ctx), id))) {
+  const { senderPid, sentAt } = storedJobs(ctx).find((job) => job.id === id) || {};
+  if (!senderPid || Date.now() - Date.parse(sentAt) > SENDING_MS) {
     return false;
   }
   try {
@@ -525,7 +528,12 @@ function isBeingSent(ctx, id) {
 async function cmdClean(ctx, flags, id) {
   const job = getJob(ctx, id);
   const cleaned = new Set();
-  for (const next of connectedJobs(ctx, id)) {
+  const connected = connectedJobs(ctx, id);
+  const sending = flags.local ? null : connected.find((next) => isBeingSent(ctx, next));
+  if (sending) {
+    throw relayError('busy', `job ${sending} is still being sent, so nothing was removed. Try again when the send command has ended`);
+  }
+  for (const next of connected) {
     if (flags.local || cleaned.has(next)) {
       cleaned.add(next);
       continue;
@@ -537,9 +545,6 @@ async function cmdClean(ctx, flags, id) {
     } catch (err) {
       if (err.code !== 'E_RELAY_NOT_FOUND') {
         throw err;
-      }
-      if (isBeingSent(ctx, next)) {
-        throw relayError('busy', `job ${next} is still being sent, so it was not removed. Try again when the send command has ended`);
       }
     }
     cleaned.add(next);
