@@ -13,6 +13,10 @@ const CANCEL_WAIT_MS = 15000;
 const KILL_GRACE_MS = 3000;
 const FOLLOW_MS = 10 * 60000;
 const BEAT_MS = 5000;
+const COLLECT_MS = 5 * 60000;
+const COLLECT_AFTER_CANCEL_MS = 10000;
+const STARTING_MS = 60000;
+const MAX_COMMITS = 5000;
 const MAX_ROW_TEXT = 4000;
 const SHELL_WRAPPER = /^\S*sh -l?c (['"]?)([\s\S]*)\1$/;
 const IS_WIN = process.platform === 'win32';
@@ -58,7 +62,7 @@ function git(cwd, args, { env, allowFailure = false } = {}) {
   if (r.status !== 0 && !allowFailure) {
     fail('git', `git ${args[0]} failed: ${r.stderr.toString('utf8').trim()}`);
   }
-  return { code: r.status, out: r.stdout, text: r.stdout.toString('utf8').trim() };
+  return { code: r.status, out: r.stdout, text: r.stdout.toString('utf8').trim(), err: r.stderr.toString('utf8').trim() };
 }
 
 function resolveFolder(value) {
@@ -76,11 +80,31 @@ function repoRoot(value) {
   if (top.code !== 0) {
     fail('no_repo', `not a git repository: ${folder}`);
   }
-  return top.text;
+  return top.out.toString('utf8').replace(/\r?\n$/, '');
 }
 
 function hasCommit(repo, commit) {
   return git(repo, ['cat-file', '-e', `${commit}^{commit}`], { allowFailure: true }).code === 0;
+}
+
+function resolveTool(command) {
+  if (/[\\/]/.test(command) || /\.[cm]?js$/i.test(command)) {
+    return path.resolve(os.homedir(), command.replace(/^~[\\/]/, ''));
+  }
+  for (const dir of (process.env.PATH || '').split(path.delimiter).filter((d) => path.isAbsolute(d))) {
+    for (const ext of IS_WIN ? ['.exe', ''] : ['']) {
+      const file = path.join(dir, command + ext);
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        if (fs.statSync(file).isFile()) {
+          return file;
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+  return fail('no_codex', `cannot find ${command} on this machine`);
 }
 
 function toolInvocation(command) {
@@ -93,7 +117,8 @@ function processStart(pid) {
   }
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return fields[0] === 'Z' ? null : fields[19];
   } catch {
     return null;
   }
@@ -102,10 +127,8 @@ function processStart(pid) {
 function isAlive(owner) {
   try {
     process.kill(owner.pid, 0);
-  } catch (err) {
-    if (err.code !== 'EPERM') {
-      return false;
-    }
+  } catch {
+    return false;
   }
   const bootedAt = Date.now() - os.uptime() * 1000;
   return processStart(owner.pid) === owner.start && bootedAt < owner.startedAt + 60000;
@@ -136,26 +159,60 @@ function chainOf(id) {
     root = parent;
   }
   const chain = [];
-  for (let next = root; next; next = readJson(path.join(jobDir(next), 'continued-by.json'))?.id) {
+  for (let next = root; next && fs.existsSync(jobDir(next)); next = readJson(path.join(jobDir(next), 'continued-by.json'))?.id) {
     chain.push(next);
   }
   return chain;
 }
 
-function removeJobFiles(id) {
-  const dir = jobDir(id);
-  const job = readJson(path.join(dir, 'job.json'));
-  if (job?.repo && !job.parent) {
-    git(job.repo, ['worktree', 'remove', '--force', '--force', path.join(dir, 'tree')], { allowFailure: true });
-    git(job.repo, ['worktree', 'prune'], { allowFailure: true });
-    git(job.repo, ['update-ref', '-d', `refs/agent-layers/relay/${id}`], { allowFailure: true });
+function dropGitTraces(repo, id) {
+  const removed = git(repo, ['worktree', 'remove', '--force', path.join(jobDir(id), 'tree')], { env: { LC_ALL: 'C' }, allowFailure: true });
+  if (removed.code !== 0 && !/is not a working tree/.test(removed.err)) {
+    fail('git', `git could not remove the worktree of job ${id}: ${removed.err}`);
   }
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  const ref = `refs/agent-layers/relay/${id}`;
+  if (git(repo, ['rev-parse', '--quiet', '--verify', ref], { allowFailure: true }).code === 0) {
+    git(repo, ['update-ref', '-d', ref]);
+  }
+}
+
+function claimChain(id) {
+  for (;;) {
+    const chain = chainOf(id);
+    const claim = path.join(jobDir(chain[chain.length - 1]), 'continued-by.json');
+    try {
+      fs.writeFileSync(claim, JSON.stringify({ cleaning: true }), { flag: 'wx', mode: 0o600 });
+      return { chain, claim };
+    } catch (err) {
+      if (err.code !== 'EEXIST') {
+        throw err;
+      }
+    }
+    const next = readJson(claim);
+    if (next && (!next.id || !fs.existsSync(jobDir(next.id)))) {
+      return { chain, claim };
+    }
+  }
+}
+
+function isBusy(id) {
+  const dir = jobDir(id);
+  if (fs.existsSync(path.join(dir, 'job.json'))) {
+    return jobState(id).state === 'running';
+  }
+  return Date.now() - fs.statSync(dir).mtimeMs < STARTING_MS;
 }
 
 function opHello(request) {
-  const tool = toolInvocation(request.codex || 'codex');
-  const probe = (args) => spawnSync(tool.file, [...tool.prefix, ...args], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+  let tool = null;
+  try {
+    tool = toolInvocation(resolveTool(request.codex || 'codex'));
+  } catch (err) {
+    if (err.relayCode !== 'no_codex') {
+      throw err;
+    }
+  }
+  const probe = (args) => tool === null ? { status: null } : spawnSync(tool.file, [...tool.prefix, ...args], { encoding: 'utf8', timeout: 20000, windowsHide: true });
   const version = probe(['--version']);
   const gitVersion = spawnSync('git', ['--version'], { encoding: 'utf8', windowsHide: true });
   return {
@@ -173,7 +230,8 @@ function opRefs(request) {
   const repo = repoRoot(request.repo);
   const refs = git(repo, ['for-each-ref', '--format=%(objectname)']).text.split('\n');
   const head = git(repo, ['rev-parse', 'HEAD'], { allowFailure: true });
-  const commits = [...new Set([...(head.code === 0 ? [head.text] : []), ...refs])].filter((c) => COMMIT_RE.test(c));
+  const older = git(repo, ['rev-list', '--all', `--max-count=${MAX_COMMITS}`]).text.split('\n');
+  const commits = [...new Set([...(head.code === 0 ? [head.text] : []), ...refs, ...older])].filter((c) => COMMIT_RE.test(c));
   return { repo, hasBase: hasCommit(repo, request.base), commits };
 }
 
@@ -208,12 +266,17 @@ function continueFrom(request) {
     fs.writeFileSync(path.join(parentDir, 'continued-by.json'), JSON.stringify({ id: request.id }), { flag: 'wx', mode: 0o600 });
   } catch (err) {
     if (err.code === 'EEXIST') {
-      fail('busy', `job ${request.parent} was already continued by ${parentState.continuedBy}; continue that one`);
+      const { continuedBy } = jobState(request.parent);
+      fail('busy', continuedBy ? `job ${request.parent} was already continued by ${continuedBy}; continue that one` : `job ${request.parent} is being removed`);
     }
     throw err;
   }
   const parent = readJson(path.join(parentDir, 'job.json'));
   return { parent, session: parentState.session, previousTree: parentState.tree || parent.previousTree || parent.base };
+}
+
+function gitDirOf(folder) {
+  return git(folder, ['rev-parse', '--absolute-git-dir']).out.toString('utf8').replace(/\r?\n$/, '');
 }
 
 async function opStart(request) {
@@ -224,7 +287,9 @@ async function opStart(request) {
   if (request.write && !request.repo && !request.parent) {
     fail('invalid', 'write access needs a repository');
   }
+  const codex = resolveTool(request.codex || 'codex');
   fs.mkdirSync(jobsRoot(), { recursive: true, mode: 0o700 });
+  fs.chmodSync(jobsRoot(), 0o700);
   try {
     fs.mkdirSync(dir, { mode: 0o700 });
   } catch (err) {
@@ -233,7 +298,7 @@ async function opStart(request) {
     }
     throw err;
   }
-  const job = { id: request.id, createdAt: Date.now(), write: Boolean(request.write), model: request.model || null, codex: request.codex || 'codex', maxMinutes: request.maxMinutes, parent: request.parent || null };
+  const job = { id: request.id, createdAt: Date.now(), write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
   let continued = false;
   try {
     if (request.parent) {
@@ -242,10 +307,10 @@ async function opStart(request) {
       if (request.write && !from.parent.repo) {
         fail('invalid', 'write access needs a job that was started with a repository');
       }
-      Object.assign(job, { repo: from.parent.repo, base: from.parent.base, folder: from.parent.folder, session: from.session, previousTree: from.previousTree });
+      Object.assign(job, { repo: from.parent.repo, base: from.parent.base, folder: from.parent.folder, session: from.session, previousTree: from.previousTree, gitDir: from.parent.gitDir || (from.parent.repo ? gitDirOf(from.parent.folder) : null) });
     } else if (request.repo) {
       const repo = prepareWorktree(request, dir);
-      Object.assign(job, { repo, base: request.base, folder: path.join(dir, 'tree') });
+      Object.assign(job, { repo, base: request.base, folder: path.join(dir, 'tree'), gitDir: gitDirOf(path.join(dir, 'tree')) });
     } else if (request.dir) {
       job.folder = resolveFolder(request.dir);
     } else {
@@ -261,9 +326,7 @@ async function opStart(request) {
     }
     if (request.repo) {
       try {
-        const repo = repoRoot(request.repo);
-        git(repo, ['worktree', 'prune'], { allowFailure: true });
-        git(repo, ['update-ref', '-d', `refs/agent-layers/relay/${request.id}`], { allowFailure: true });
+        dropGitTraces(repoRoot(request.repo), request.id);
       } catch (cleanupError) {
         err.message += ` (cleanup also failed: ${cleanupError.message})`;
       }
@@ -343,31 +406,101 @@ async function opCancel(request) {
 
 function opClean(request) {
   jobState(request.id);
-  const chain = chainOf(request.id);
-  const running = chain.find((id) => fs.existsSync(path.join(jobDir(id), 'job.json')) && jobState(id).state === 'running');
-  if (running) {
-    fail('busy', `job ${running} is still running; cancel it first`);
+  const { chain, claim } = claimChain(request.id);
+  const notes = [];
+  try {
+    const running = chain.find(isBusy);
+    if (running) {
+      fail('busy', `job ${running} is still running; cancel it first`);
+    }
+    const { repo } = readJson(path.join(jobDir(chain[0]), 'job.json')) || {};
+    if (repo && fs.existsSync(repo)) {
+      dropGitTraces(repo, chain[0]);
+    } else if (repo) {
+      notes.push(`${repo} is not there any more, so its worktree entry for job ${chain[0]} was not removed`);
+    }
+  } catch (err) {
+    fs.rmSync(claim, { force: true });
+    throw err;
   }
   for (const id of [...chain].reverse()) {
-    removeJobFiles(id);
+    fs.rmSync(jobDir(id), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  return { cleaned: chain };
+  return { cleaned: chain, notes };
 }
 
-function savePatches(job, dir) {
-  const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
-  git(job.folder, ['read-tree', job.base], { env });
-  git(job.folder, ['add', '-A'], { env });
-  const tree = git(job.folder, ['write-tree'], { env }).text;
-  fs.rmSync(env.GIT_INDEX_FILE, { force: true });
-  const diff = (from) => git(job.folder, ['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', from, tree]).out;
-  const all = diff(job.base);
-  if (all.length > MAX_PATCH_BYTES) {
-    fail('too_large', 'the change is larger than 20 MB; fetch it from the remote worktree yourself');
+function watchedGit(job, dir, env, stopReason) {
+  return (args) => new Promise((resolve, reject) => {
+    const child = spawn('git', ['-C', job.folder, '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${path.join(dir, 'no-hooks')}`, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const chunks = [];
+    let size = 0;
+    let errors = '';
+    let problem = null;
+    const stop = (code, message) => {
+      problem ||= Object.assign(new Error(message), { relayCode: code });
+      child.kill('SIGKILL');
+    };
+    const timer = setInterval(() => {
+      const reason = stopReason();
+      if (reason) {
+        stop('stopped', reason);
+      }
+    }, 300);
+    child.stdout.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_PATCH_BYTES) {
+        stop('too_large', 'the change is larger than 20 MB; fetch it from the remote worktree yourself');
+      } else {
+        chunks.push(chunk);
+      }
+    });
+    child.stderr.setEncoding('utf8').on('data', (text) => {
+      errors = `${errors}${text}`.slice(-2000);
+    });
+    child.on('error', (err) => {
+      clearInterval(timer);
+      reject(err);
+    });
+    child.on('exit', () => {
+      if (problem) {
+        clearInterval(timer);
+        child.stdout.destroy();
+        child.stderr.destroy();
+        reject(problem);
+      }
+    });
+    child.on('close', (code) => {
+      clearInterval(timer);
+      if (code !== 0) {
+        reject(problem || new Error(`git ${args[0]} failed: ${errors.trim()}`));
+      } else {
+        resolve(Buffer.concat(chunks));
+      }
+    });
+  });
+}
+
+async function savePatches(job, dir, stopReason) {
+  const objects = path.join(path.dirname(job.folder), 'objects');
+  fs.mkdirSync(objects, { recursive: true, mode: 0o700 });
+  const shared = path.resolve(job.repo, git(job.repo, ['rev-parse', '--git-path', 'objects']).out.toString('utf8').replace(/\r?\n$/, ''));
+  const env = { GIT_DIR: job.gitDir, GIT_WORK_TREE: job.folder, GIT_INDEX_FILE: path.join(dir, 'index'), GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: shared };
+  const step = watchedGit(job, dir, env, stopReason);
+  const previous = job.previousTree || job.base;
+  try {
+    await step(['read-tree', previous]);
+    await step(['add', '-A']);
+    const tree = (await step(['write-tree'])).toString('utf8').trim();
+    const diff = (from) => step(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', from, tree]);
+    const all = await diff(job.base);
+    const last = await diff(previous);
+    fs.writeFileSync(path.join(dir, 'all.patch'), all, { mode: 0o600 });
+    fs.writeFileSync(path.join(dir, 'last.patch'), last, { mode: 0o600 });
+    return { tree, patchBytes: all.length };
+  } finally {
+    fs.rmSync(env.GIT_INDEX_FILE, { force: true });
+    fs.rmSync(`${env.GIT_INDEX_FILE}.lock`, { force: true });
   }
-  fs.writeFileSync(path.join(dir, 'all.patch'), all, { mode: 0o600 });
-  fs.writeFileSync(path.join(dir, 'last.patch'), diff(job.previousTree || job.base), { mode: 0o600 });
-  return { tree, patchBytes: all.length };
 }
 
 function readEvents(file) {
@@ -375,7 +508,7 @@ function readEvents(file) {
   for (const line of fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : []) {
     let event;
     try {
-      event = JSON.parse(line);
+      event = JSON.parse(line) || {};
     } catch {
       continue;
     }
@@ -545,12 +678,24 @@ export async function runJob(dir) {
     Object.assign(result, { state: 'failed', reason: ended.spawnError ? `cannot start ${job.codex}: ${ended.spawnError}` : [why, events.error || stderrTail].filter(Boolean).join(': ') });
   }
   if (job.repo && (job.write || job.previousTree)) {
+    const isCancelled = () => fs.existsSync(path.join(dir, 'cancel'));
+    const until = Date.now() + (stopped === 'cancelled' ? COLLECT_AFTER_CANCEL_MS : COLLECT_MS);
+    const stopReason = () => {
+      if (Date.now() > until || (stopped !== 'cancelled' && isCancelled())) {
+        return `collecting the changes was stopped; they are still in ${job.folder}`;
+      }
+      return null;
+    };
     try {
-      Object.assign(result, savePatches(job, dir));
+      Object.assign(result, await savePatches(job, dir, stopReason));
     } catch (error) {
       result.patchError = error.message;
+      if (error.relayCode === 'stopped' && isCancelled()) {
+        Object.assign(result, { state: 'cancelled', reason: 'cancelled' });
+      }
     }
   }
+  result.seconds = Math.round((Date.now() - startedAt) / 1000);
   writeJson(path.join(dir, 'result.json'), result);
 }
 

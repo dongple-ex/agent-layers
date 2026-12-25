@@ -31,7 +31,7 @@ const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 const TEMPLATE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'init');
 const PERSONA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'persona');
 
-const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select', 'no-wait', 'apply', 'last', 'private', 'once', 'open', 'no-board']);
+const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select', 'no-wait', 'apply', 'last', 'local', 'private', 'once', 'open', 'no-board']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -1372,7 +1372,9 @@ Relay (preview: hand a prompt to Codex on another PC over SSH and get the answer
   relay result <job> [--no-wait] [--json]
   relay patch <job> [--last] [--out <file> | --apply]
                                        show, save or apply the code changes; --last leaves out earlier jobs
-  relay cancel <job> | clean <job> | list | remove <name>
+  relay cancel <job> | list | remove <name>
+  relay clean <job> [--local]          remove the job and every job it continues or that continues it, with their
+                                       patches; --local forgets them here when that PC cannot be reached any more
 
 Options
   --source <dir>   setup repository (default from ~/.agent-layers/config.jsonc)
@@ -1441,7 +1443,7 @@ export async function main(argv) {
       return boardCommand(ctx, flags, positional);
     }
     case 'relay':
-      return relayCommand(ctx, flags, positional);
+      return relayCommand(ctx, flags, [...positional, ...(rest || [])]);
     default:
       error(`unknown command "${cmd}". Run "agent-layers help".`);
       return 2;

@@ -19,7 +19,7 @@ export function localRepo(cwd) {
   if (r.code !== 0) {
     throw relayError('input', `${cwd} is not a git repository. Run this command in your copy of the repository`);
   }
-  return path.resolve(r.stdout.trim());
+  return path.resolve(r.stdout.replace(/\r?\n$/, ''));
 }
 
 export function bundleMissing(repo, base, remoteCommits) {
@@ -34,6 +34,9 @@ export function bundleMissing(repo, base, remoteCommits) {
   try {
     const file = path.join(dir, 'base.bundle');
     localGit(repo, ['bundle', 'create', '--quiet', file, '--stdin'], { input: `${['HEAD', ...known].join('\n')}\n` });
+    if (localGit(repo, ['bundle', 'list-heads', file]).split(' ')[0] !== base) {
+      throw relayError('moved', 'the current commit of this repository changed while it was being sent, so nothing was started. Run the command again');
+    }
     if (fs.statSync(file).size > MAX_BUNDLE_BYTES) {
       throw relayError('too_large', 'the commits missing on the remote are larger than 20 MB; push them or fetch them there first');
     }

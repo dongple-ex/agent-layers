@@ -4,6 +4,7 @@ import path from 'node:path';
 import { exists, listFiles, readText, writeTextAtomic } from '../util/fsx.js';
 import { error, info, printable, table, warn } from '../util/log.js';
 import { run } from '../util/proc.js';
+import { applyPatch } from './apply.js';
 import { bundleMissing, localGit, localRepo } from './bundle.js';
 import { openProgress, progressFile } from './progress.js';
 import { defaultKey, ensureKey, registrationLine } from './setup.js';
@@ -19,7 +20,7 @@ const COMMANDS = {
   result: { run: cmdResult, args: [1, 1], flags: { 'no-wait': 'switch' }, usage: 'relay result <job> [--no-wait] [--json]' },
   patch: { run: cmdPatch, args: [1, 1], flags: { last: 'switch', out: 'value', apply: 'switch' }, usage: 'relay patch <job> [--last] [--out <file> | --apply]' },
   cancel: { run: cmdCancel, args: [1, 1], flags: {}, usage: 'relay cancel <job>' },
-  clean: { run: cmdClean, args: [1, 1], flags: {}, usage: 'relay clean <job>' },
+  clean: { run: cmdClean, args: [1, 1], flags: { local: 'switch' }, usage: 'relay clean <job> [--local]' },
 };
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const JOB_RE = /^[0-9a-z][0-9a-z-]{0,63}$/;
@@ -84,14 +85,22 @@ function readStored(file, fallback) {
 }
 
 function writeStored(file, value) {
-  writeTextAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
+  writeTextAtomic(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
 }
 
 function loadHosts(ctx) {
   return readStored(path.join(relayDir(ctx), 'hosts.json'), {});
 }
 
+function keepPrivate(ctx) {
+  for (const dir of [relayDir(ctx), jobsDir(ctx)]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+  }
+}
+
 function saveHosts(ctx, hosts) {
+  keepPrivate(ctx);
   writeStored(path.join(relayDir(ctx), 'hosts.json'), hosts);
 }
 
@@ -156,6 +165,12 @@ function cmdAdd(ctx, flags, name) {
     node: matching(flags.node, REMOTE_COMMAND_RE, '--node') || 'node',
     codex: flags.codex || 'codex',
   };
+  const known = loadHosts(ctx);
+  const old = Object.prototype.hasOwnProperty.call(known, name) ? known[name] : null;
+  const left = storedJobs(ctx).filter((j) => j.host === name);
+  if (old && left.length && (old.target !== host.target || old.port !== host.port)) {
+    throw inputError(`${name} is ${old.target} and still has ${left.length} job(s) there. Use another name, or remove those jobs first with: agent-layers relay clean <job>`);
+  }
   if (flags.key ? !exists(host.key) : ensureKey(host.key)) {
     if (flags.key) {
       throw inputError(`no key file at ${host.key}`);
@@ -334,10 +349,12 @@ async function cmdSend(ctx, flags, name, inline) {
   const where = flags.repo ? repositoryRequest(ctx, host, flags) : { dir: flags.dir };
   const base = parent ? parent.base : where.base || null;
   const file = jobFile(ctx, id);
+  keepPrivate(ctx);
   const job = { id, host: name, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString() };
   writeStored(file, job);
+  let started;
   try {
-    await startJob(host, { ...where, id, prompt, write: Boolean(flags.write), parent: parent?.id, model: flags.model, codex: host.codex, maxMinutes });
+    started = await startJob(host, { ...where, id, prompt, write: Boolean(flags.write), parent: parent?.id, model: flags.model, codex: host.codex, maxMinutes });
   } catch (err) {
     if (MAY_HAVE_STARTED.has(err.code)) {
       throw relayError(err.code.slice('E_RELAY_'.length), `${err.message}\nThe job may still have started. Check "agent-layers relay result ${id}" before you send it again`);
@@ -347,8 +364,9 @@ async function cmdSend(ctx, flags, name, inline) {
   }
   openProgress(jobsDir(ctx), job).accepted();
   if (flags['no-wait']) {
-    info(flags.json ? JSON.stringify({ id, host: name, state: 'running' }) : id);
-    return 0;
+    const { state = 'running' } = started;
+    info(flags.json ? JSON.stringify({ id, host: name, state }) : id);
+    return ['running', 'done'].includes(state) ? 0 : 1;
   }
   process.stderr.write(`Job ${id} started on ${name}\n`);
   return waitAndPrint(ctx, host, job, flags);
@@ -438,13 +456,20 @@ async function cmdPatch(ctx, flags, id) {
     return 0;
   }
   if (!flags.apply) {
-    process.stdout.write(patch);
+    process.stdout.write(process.stdout.isTTY ? printable(patch.toString('utf8')) : patch);
     return 0;
   }
-  const applied = run('git', ['apply', '--whitespace=nowarn', '-'], { cwd: repo, input: patch });
-  if (applied.code !== 0) {
-    const hint = job.parent && !flags.last ? `\nThis patch holds every change since the first job. If you already applied the one from ${job.parent}, use --last` : '';
-    throw relayError('apply', `the changes do not fit this working tree, so nothing was changed:\n${applied.stderr.trim()}${hint}`);
+  let applied;
+  try {
+    applied = applyPatch(repo, patch, path.join(relayDir(ctx), 'backup', `${id}-${Date.now()}`));
+  } catch (err) {
+    if (err.code === 'E_RELAY_NO_FIT' && job.parent && !flags.last) {
+      err.message += `\nThis patch holds every change since the first job. If you already applied the one from ${job.parent}, use --last`;
+    }
+    throw err;
+  }
+  if (applied.links) {
+    warn('these changes add a symbolic link. Check where it points before you use it');
   }
   info(`Applied to ${repo} (${job.parent && !flags.last ? 'every change since the first job' : 'the changes of this job'}). Nothing is staged or committed.`);
   return 0;
@@ -458,21 +483,48 @@ async function cmdCancel(ctx, flags, id) {
   return 0;
 }
 
+function connectedJobs(ctx, id) {
+  const jobs = storedJobs(ctx);
+  const ids = new Set([id]);
+  for (const known of ids) {
+    for (const job of jobs) {
+      if (job.parent === known) {
+        ids.add(job.id);
+      } else if (job.id === known && job.parent) {
+        ids.add(job.parent);
+      }
+    }
+  }
+  return [...ids];
+}
+
 async function cmdClean(ctx, flags, id) {
   const job = getJob(ctx, id);
-  let cleaned;
-  try {
-    ({ cleaned } = await callAgain(getHost(ctx, job.host), { op: 'clean', id }, { onRetry: retryNote }));
-  } catch (err) {
-    if (err.code !== 'E_RELAY_NOT_FOUND') {
-      throw err;
+  const cleaned = new Set();
+  for (const next of connectedJobs(ctx, id)) {
+    if (flags.local || cleaned.has(next)) {
+      cleaned.add(next);
+      continue;
     }
-    cleaned = [id];
+    try {
+      const reply = await callAgain(getHost(ctx, job.host), { op: 'clean', id: next }, { onRetry: retryNote });
+      reply.cleaned.forEach((done) => cleaned.add(done));
+      reply.notes.forEach((note) => warn(printable(note)));
+    } catch (err) {
+      if (err.code !== 'E_RELAY_NOT_FOUND') {
+        throw err;
+      }
+    }
+    cleaned.add(next);
   }
   for (const done of cleaned) {
     fs.rmSync(jobFile(ctx, done), { force: true });
     fs.rmSync(progressFile(jobsDir(ctx), done), { force: true });
   }
-  info(flags.json ? JSON.stringify({ cleaned }) : `Removed from ${job.host}: ${cleaned.join(', ')}`);
+  const ids = [...cleaned];
+  if (flags.local) {
+    warn(`files of these jobs may remain on ${job.host} in ~/.agent-layers/relay/jobs`);
+  }
+  info(flags.json ? JSON.stringify({ cleaned: ids }) : `Removed from ${flags.local ? 'this PC only' : job.host}: ${ids.join(', ')}`);
   return 0;
 }

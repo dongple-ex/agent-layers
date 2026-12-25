@@ -46,8 +46,11 @@ function openReply(reply) {
 export function call(host, request, { timeoutSeconds = 60 } = {}) {
   const body = request.op === 'start' ? { ...request, source: SOURCE } : request;
   const r = run('ssh', sshArgs(host), { input: program(body), timeout: timeoutSeconds * 1000 });
-  const line = r.stdout.split('\n').find((l) => l.startsWith(REPLY_MARK));
-  if (!line) {
+  if (r.error?.code === 'ENOBUFS') {
+    throw relayError('too_large', 'the reply is larger than 32 MB');
+  }
+  const [line, ...after] = r.stdout.split('\n').slice(r.stdout.split('\n').findIndex((l) => l.startsWith(REPLY_MARK)));
+  if (!line?.startsWith(REPLY_MARK) || after.length === 0) {
     throw lostReply(r.code, r.stderr.trim() || r.error?.message);
   }
   return openReply(JSON.parse(line.slice(REPLY_MARK.length)));

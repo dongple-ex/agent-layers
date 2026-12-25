@@ -16,6 +16,9 @@ const resumed = args[1] === 'resume' ? args[2] : null;
 const session = resumed || `fake-${process.pid}`;
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 emit({ type: 'thread.started', thread_id: session });
+if (/^null-event$/m.test(prompt)) {
+  process.stdout.write('null\n');
+}
 for (const [, file, text] of prompt.matchAll(/^write (\S+) (.*)$/gm)) {
   fs.appendFileSync(file, `${text}\n`);
 }

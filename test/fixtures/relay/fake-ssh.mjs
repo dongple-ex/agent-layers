@@ -41,6 +41,15 @@ if (mode === 'drop-once' && !isStart && !fs.existsSync(path.join(state, 'dropped
   process.stderr.write('Timeout, server not responding.\n');
   process.exit(255);
 }
+if (mode === 'cut-start-reply' && isStart) {
+  process.stdout.write(r.stdout.subarray(0, r.stdout.length - 10));
+  process.exit(255);
+}
+if (mode === 'drop-clean-reply' && input.includes('await handle({"op":"clean"') && !fs.existsSync(path.join(state, 'dropped'))) {
+  fs.writeFileSync(path.join(state, 'dropped'), '');
+  process.stderr.write('Timeout, server not responding.\n');
+  process.exit(255);
+}
 process.stdout.write('Welcome to the fake PC\n');
 process.stdout.write(r.stdout || '');
 process.stderr.write(r.stderr);

@@ -34,7 +34,13 @@ export function ensureKey(file) {
   if (r.code !== 0) {
     throw relayError('setup', `ssh-keygen failed: ${(r.stderr || r.error?.message || '').trim()}`);
   }
-  restrictToOwner(file);
+  try {
+    restrictToOwner(file);
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    fs.rmSync(`${file}.pub`, { force: true });
+    throw err;
+  }
   return true;
 }
 

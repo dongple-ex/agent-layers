@@ -696,7 +696,9 @@ The receiving PC needs an SSH server, git, Node.js 18.17 or later and a logged-i
 - Run `--repo` jobs inside your copy of the repository. Commits the receiving PC does not have are sent along, so you do not need to push. Uncommitted changes are not sent.
 - Without `--write` the job runs in Codex's read-only sandbox. With it, edits go to a separate worktree, not to the original folder on the receiving PC. Pass `--write` again when a follow-up needs to edit.
 - The `patch` of a follow-up job holds every change since the first job. Add `--last` if you already applied the earlier one.
-- Relay never commits, pushes or merges. `--apply` only changes files in your working tree.
+- Relay never commits, pushes or merges. `--apply` only changes files in your working tree. If git stops halfway, relay puts every file back. If one cannot be put back, it names the folder under `~/.agent-layers/relay/backup/` that holds the earlier contents.
+- Files that `.gitignore` covers are not part of the patch, unless an earlier job of the same conversation already sent them.
+- `clean` removes the whole conversation: the given job, the jobs it continues and the jobs that continue it, with their answers and patches. Take the patches you need first. If the other PC cannot be reached any more, `clean <job> --local` forgets the jobs on this PC only.
 - A job keeps running when the connection drops, and relay reconnects for the result. It never sends the same prompt twice.
 - A job is stopped after 60 minutes. Change that with `--max-minutes`.
 - Prompts and answers stay in `~/.agent-layers/relay/jobs/` on the receiving PC until you run `clean`. Do not put secrets in a prompt.
@@ -722,7 +724,7 @@ Open `agent-layers board` in another terminal on the sending PC. A relay job app
 | 3 | you have something to do (`add`), or the job is still running (`result --no-wait`) |
 | 4 | connection failed; a job that was accepted keeps running |
 
-Only Codex can receive jobs for now. The combination that was really tested is sending from Windows to Linux. Receiving on macOS or Windows was not tested.
+Only Codex can receive jobs for now. The combination that was really tested is sending from Windows to Linux. Receiving on macOS or Windows was not tested; there, a job whose process was killed can keep showing as running if the system gave its process number to another program.
 
 # PART 4 — Checks and troubleshooting
 
