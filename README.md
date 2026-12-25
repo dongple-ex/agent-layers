@@ -353,6 +353,7 @@ If one PC and its built-in subagents are enough, you do not need this. See the
 | `validate [--strict]` | lint the setup repository (use in CI) |
 | `review [--packet] [--json] [--strict]`, `review check`, `review rules` | read-only checks of the Markdown in the setup repository, and packets for an AI review (see [Markdown review](#markdown-review)) |
 | `workflow plan / validate / run / status / resume / cancel / report` | preview: work on a goal with the AI CLI named in a policy file, in a separate git worktree (see [Workflow (preview)](#workflow-preview)) |
+| `board [run-id]` | preview: watch workflow runs and their Claude Code and Codex tool calls in the terminal (see the [guide](docs/GUIDE.en.md#watching-runs-in-the-terminal)) |
 | `relay add / list / remove / send / result / patch / cancel / clean` | preview: hand a prompt to Codex on another PC over SSH and get the answer and code changes back (see [Relay (preview)](#relay-preview)) |
 | `uninstall` | remove the files, blocks and keys written for your agents. `~/.agent-layers/` stays (state, backups, workflow records), and so do empty table headers in TOML settings files such as Codex `config.toml` |
 
@@ -465,7 +466,7 @@ project tests and a TOML editor that preserves comments and foreign tables.
 
 ## Status
 
-Release 0.1.13. The npm package is `agent-layers`; run it without installing with
+Release 0.1.14. The npm package is `agent-layers`; run it without installing with
 `npx agent-layers`, or from a clone with `node bin/agent-layers.js`.
 
 What changed in each version is listed on
