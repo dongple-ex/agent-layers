@@ -325,6 +325,7 @@ agent-layers relay send linux --continue <job> --write "Also cover the empty inp
 - A job runs in Codex's read-only sandbox. `--write` allows edits, and only in a separate worktree. Relay
   never commits, pushes or merges for you.
 - `--repo` starts from your last commit. Commits the other PC does not have are sent along.
+- While `send` or `result` waits, `agent-layers board` shows what Codex is doing on the other PC.
 - The job keeps running when the connection drops, and the prompt is never sent twice.
 - The relay key can run any command as that user on the other PC. Register it only on PCs you own.
 - Only Codex receives jobs for now. Linux is the only receiver tested; the sender was tested on Windows.
@@ -353,7 +354,7 @@ If one PC and its built-in subagents are enough, you do not need this. See the
 | `validate [--strict]` | lint the setup repository (use in CI) |
 | `review [--packet] [--json] [--strict]`, `review check`, `review rules` | read-only checks of the Markdown in the setup repository, and packets for an AI review (see [Markdown review](#markdown-review)) |
 | `workflow plan / validate / run / status / resume / cancel / report` | preview: work on a goal with the AI CLI named in a policy file, in a separate git worktree (see [Workflow (preview)](#workflow-preview)) |
-| `board [run-id]` | preview: watch workflow runs and their Claude Code and Codex tool calls in the terminal (see the [guide](docs/GUIDE.en.md#watching-runs-in-the-terminal)) |
+| `board [run-id]` | preview: watch workflow runs, relay jobs and their tool calls in the terminal (see the [guide](docs/GUIDE.en.md#watching-runs-in-the-terminal)) |
 | `relay add / list / remove / send / result / patch / cancel / clean` | preview: hand a prompt to Codex on another PC over SSH and get the answer and code changes back (see [Relay (preview)](#relay-preview)) |
 | `uninstall` | remove the files, blocks and keys written for your agents. `~/.agent-layers/` stays (state, backups, workflow records), and so do empty table headers in TOML settings files such as Codex `config.toml` |
 

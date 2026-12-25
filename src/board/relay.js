@@ -4,6 +4,7 @@ import { RULES } from './rules.js';
 import { newTail, readNewLines } from './tail.js';
 
 const PROGRESS = '.progress.jsonl';
+const CLOCK_STEP_MS = 1000;
 const STATUS = { done: 'SUCCEEDED', failed: 'FAILED', timeout: 'FAILED', cancelled: 'CANCELLED', lost: 'LOST' };
 
 function newLog() {
@@ -27,7 +28,8 @@ function applyRow(log, row) {
   if (!known) {
     log.tools.set(row.id, { id: row.id, name: row.tool, summary: row.summary ?? null, startedAt: row.at, endedAt: null, durationMs: null, status: row.phase === 'start' ? 'running' : row.phase, sub: null });
   } else if (row.phase !== 'start') {
-    Object.assign(known, { endedAt: row.at, durationMs: row.at - known.startedAt || null, status: row.phase });
+    const tookMs = row.at - known.startedAt;
+    Object.assign(known, { endedAt: row.at, durationMs: tookMs < CLOCK_STEP_MS ? null : tookMs, status: row.phase });
   }
 }
 

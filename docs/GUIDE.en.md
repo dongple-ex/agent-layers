@@ -589,7 +589,7 @@ The comments in the example file explain `setup`, `baseline`, `inputs` and `fail
 
 ### Watching runs in the terminal
 
-`agent-layers board` draws workflow runs in the terminal. It only reads the stored records and does not change a run.
+`agent-layers board` draws workflow runs and [relay jobs](#watch-a-job-while-it-runs) in the terminal. It only reads the stored records and does not change a run.
 
 ```sh
 agent-layers board
@@ -701,6 +701,18 @@ The receiving PC needs an SSH server, git, Node.js 18.17 or later and a logged-i
 - A job is stopped after 60 minutes. Change that with `--max-minutes`.
 - Prompts and answers stay in `~/.agent-layers/relay/jobs/` on the receiving PC until you run `clean`. Do not put secrets in a prompt.
 - You cannot steer a Codex that is still running. Use `--continue` after it ends.
+
+### Watch a job while it runs
+
+Open `agent-layers board` in another terminal on the sending PC. A relay job appears there with its state, the time spent and the kind of the last tool, and the selected job has the Codex character. Enter opens every command, file change and message in order. A command that failed is shown as `failed`.
+
+- Names stay hidden as on the rest of the board. `--private` shows the PC, the first line of the prompt, what Codex says and its commands, with secret-looking parts masked.
+- News arrives only while `send` or `result` is waiting on this PC. After `send --no-wait` run `result`. With no news for 30 seconds the job shows `NOT WATCHED`; it may still be running on the other PC. When you run `result` later, the board fills in what it missed.
+- When you run `send` or `result` yourself in a terminal, the same news is also printed as short lines. An AI tool that runs the command, and `--json`, get only the answer.
+- What the commands print is not sent to the board. The masked news stays in `~/.agent-layers/relay/jobs/` on the sending PC until `clean`.
+- Jobs that were started by 0.1.13 have no news to show.
+
+### Exit codes
 
 | Exit code | Meaning |
 | --- | --- |
@@ -859,7 +871,7 @@ Commands marked "yes" in the read-only column write nothing and can be run at an
 | workflow (preview) | `agent-layers workflow report <run-id>` | Shows check results, artifacts, remaining steps and what is not guaranteed | yes |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | Continues a stopped run | no |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | Asks a running run to stop and waits for the result | no |
-| workflow (preview) | `agent-layers board [run-id]` | Shows the stations and tool calls of runs in the terminal | yes |
+| workflow (preview) | `agent-layers board [run-id]` | Shows workflow runs and relay jobs with their tool calls in the terminal | yes |
 | relay (preview) | `agent-layers relay add <name> --host <user@address>` | connect another PC over SSH and store it | no |
 | relay (preview) | `agent-layers relay send <name> "<prompt>"` | send work to Codex on another PC and get the answer | no |
 | relay (preview) | `agent-layers relay result <job>` | get the result of a job you sent | yes |

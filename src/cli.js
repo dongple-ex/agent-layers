@@ -1357,7 +1357,7 @@ Workflow (preview: runs the AI CLI named in the policy file; stop a run with Ctr
   workflow status <run-id> [--json]    show step states, attempts and budget use
   workflow report <run-id> [--json]    show check results, artifacts and remaining steps
   board [run-id] [--private] [--once | --open] [--json] [--limit <n>] [--worktree-root <dir>]
-                                       watch workflow runs in this terminal; names, commands and paths stay hidden
+                                       watch workflow runs and relay jobs in this terminal; names, commands and paths stay hidden
                                        without --private; --once prints one view and exits;
                                        --open shows it in a new window (Windows)
 

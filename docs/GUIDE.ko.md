@@ -589,7 +589,7 @@ agent-layers workflow report <run-id>
 
 ### 터미널에서 실행 보기
 
-`agent-layers board`는 workflow 실행을 터미널에 그려 보여 줍니다. 저장된 기록을 읽기만 하며 실행을 바꾸지 않습니다.
+`agent-layers board`는 workflow 실행과 [relay 작업](#실행-중인-작업-지켜보기)을 터미널에 그려 보여 줍니다. 저장된 기록을 읽기만 하며 실행을 바꾸지 않습니다.
 
 ```sh
 agent-layers board
@@ -701,6 +701,18 @@ workflow 명령의 종료 코드는 다른 agent-layers 명령과 뜻이 다릅�
 - 작업은 기본 60분이 지나면 중단됩니다. `--max-minutes`로 바꿉니다.
 - 프롬프트와 답변은 받는 PC의 `~/.agent-layers/relay/jobs/`에 `clean`을 실행할 때까지 남습니다. 프롬프트에 비밀값을 넣지 마십시오.
 - 실행 중인 Codex에 추가 지시를 보낼 수는 없습니다. 끝난 뒤 `--continue`로 이어 갑니다.
+
+### 실행 중인 작업 지켜보기
+
+보내는 PC의 다른 터미널에서 `agent-layers board`를 엽니다. relay 작업의 상태, 걸린 시간, 마지막 도구의 종류가 나오고, 고른 작업에는 Codex 캐릭터가 섭니다. Enter를 누르면 실행한 명령, 파일 수정, Codex의 설명이 순서대로 나옵니다. 실패한 명령은 `failed`로 표시됩니다.
+
+- 보드의 다른 항목처럼 이름은 숨깁니다. `--private`을 붙이면 PC 이름, 프롬프트 첫 줄, Codex의 설명, 명령이 나오며 비밀값처럼 보이는 부분은 가립니다.
+- 새 소식은 이 PC에서 `send`나 `result`가 기다리는 동안에만 들어옵니다. `send --no-wait`로 보냈으면 `result`를 실행합니다. 30초 동안 소식이 없으면 `NOT WATCHED`로 표시되며, 받는 PC에서는 계속 실행 중일 수 있습니다. 나중에 `result`를 실행하면 놓친 내용도 채워집니다.
+- 터미널에서 직접 `send`나 `result`를 실행하면 같은 소식이 짧은 줄로도 나옵니다. AI 도구가 실행하거나 `--json`을 붙이면 답변만 나옵니다.
+- 명령이 출력한 내용은 보드로 보내지 않습니다. 가린 진행 기록은 보내는 PC의 `~/.agent-layers/relay/jobs/`에 `clean`을 실행할 때까지 남습니다.
+- 0.1.13으로 시작한 작업은 진행 내용이 나오지 않습니다.
+
+### 종료 코드
 
 | 종료 코드 | 뜻 |
 | --- | --- |
@@ -859,7 +871,7 @@ npm install --global agent-layers
 | workflow (preview) | `agent-layers workflow report <run-id>` | 검사 결과, 산출물, 남은 단계, 보장하지 않는 범위를 보여 줍니다 | 예 |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | 멈춘 실행을 이어 갑니다 | 아니요 |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | 진행 중인 실행에 중단을 요청하고 결과를 기다립니다 | 아니요 |
-| workflow (preview) | `agent-layers board [run-id]` | 실행의 단계와 도구 호출을 터미널에 보여 줍니다 | 예 |
+| workflow (preview) | `agent-layers board [run-id]` | workflow 실행과 relay 작업의 도구 호출을 터미널에 보여 줍니다 | 예 |
 | relay (preview) | `agent-layers relay add <이름> --host <계정@주소>` | 다른 PC를 SSH로 연결하고 등록합니다 | 아니요 |
 | relay (preview) | `agent-layers relay send <이름> "<프롬프트>"` | 다른 PC의 Codex에게 작업을 보내고 답변을 받습니다 | 아니요 |
 | relay (preview) | `agent-layers relay result <작업 번호>` | 보낸 작업의 결과를 받습니다 | 예 |
