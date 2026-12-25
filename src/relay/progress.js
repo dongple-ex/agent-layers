@@ -75,6 +75,10 @@ export function openProgress(jobsDir, { id, sentAt }) {
       return shown;
     },
     end(view) {
+      if (seen.ended && gap) {
+        write(() => fs.appendFileSync(file, gap));
+        gap = '';
+      }
       if (view.state === 'running' || seen.ended) {
         return;
       }

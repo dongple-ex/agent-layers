@@ -34,9 +34,18 @@ function statOrNull(read, file) {
   }
 }
 
-function readEntry(file) {
+function isBehindLink(repo, file) {
+  for (let dir = path.dirname(file); dir.length > repo.length; dir = path.dirname(dir)) {
+    if (statOrNull(fs.lstatSync, dir)?.isSymbolicLink()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readEntry(repo, file) {
   const stat = statOrNull(fs.lstatSync, file);
-  if (!stat) {
+  if (!stat || isBehindLink(repo, file)) {
     return { kind: 'none' };
   }
   if (stat.isSymbolicLink()) {
@@ -45,8 +54,8 @@ function readEntry(file) {
   return stat.isFile() ? { kind: 'file', mode: stat.mode & 0o7777 } : { kind: stat.isDirectory() ? 'dir' : 'other' };
 }
 
-function sameEntry(before, file, copy) {
-  const now = readEntry(file);
+function sameEntry({ repo, file, copy, before }) {
+  const now = readEntry(repo, file);
   if (now.kind !== before.kind || now.mode !== before.mode || now.target !== before.target) {
     return false;
   }
@@ -70,24 +79,25 @@ function saveCopies(repo, paths, backupDir) {
   const saved = paths.map((name, i) => {
     const file = path.join(repo, name);
     const copy = path.join(backupDir, String(i));
-    const before = readEntry(file);
+    const before = readEntry(repo, file);
     if (before.kind === 'file') {
       fs.copyFileSync(file, copy);
     }
-    return { name, file, copy, before, newDirs: missingParents(repo, file) };
+    return { repo, name, file, copy, before, newDirs: missingParents(repo, file) };
   });
   fs.writeFileSync(path.join(backupDir, 'files.json'), JSON.stringify({ repo, files: saved.map(({ name, before }, i) => ({ copy: String(i), name, ...before })) }, null, 2), { mode: 0o600 });
   return saved;
 }
 
-function putBack({ file, copy, before }) {
-  if (sameEntry(before, file, copy)) {
+function putBack(entry) {
+  const { repo, file, copy, before } = entry;
+  if (sameEntry(entry)) {
     return;
   }
   if (before.kind === 'other') {
     throw new Error('it was not a regular file');
   }
-  if (readEntry(file).kind === 'file') {
+  if (readEntry(repo, file).kind === 'file') {
     fs.copyFileSync(file, `${copy}.replaced`);
   }
   fs.rmSync(file, { force: true });
@@ -105,7 +115,7 @@ function putBack({ file, copy, before }) {
     fs.copyFileSync(copy, file);
     fs.chmodSync(file, before.mode);
   }
-  if (!sameEntry(before, file, copy)) {
+  if (!sameEntry(entry)) {
     throw new Error('it still differs from the copy');
   }
 }

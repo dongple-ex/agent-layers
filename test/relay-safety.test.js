@@ -77,6 +77,30 @@ test('relay patch: a folder that turns into a file is put back too', (t) => {
   assert.equal(read(env.local, 'z.bad').trim(), 'old');
 });
 
+test('relay patch: a link that turns into a folder is put back too, and what it points to stays', { skip: process.platform === 'win32' && 'links need extra rights on Windows' }, (t) => {
+  const env = setup(t);
+  fs.mkdirSync(path.join(env.local, 'real'));
+  fs.writeFileSync(path.join(env.local, 'real', 'in.txt'), 'real\n');
+  fs.symlinkSync('real', path.join(env.local, 'swap'));
+  fs.writeFileSync(path.join(env.local, 'z.bad'), 'old\n');
+  fs.writeFileSync(path.join(env.local, '.gitattributes'), '*.bad filter=bad\n');
+  git(env.local, 'add', '.');
+  git(env.local, 'commit', '-qm', 'files');
+  fs.rmSync(path.join(env.local, 'swap'));
+  fs.mkdirSync(path.join(env.local, 'swap'));
+  fs.writeFileSync(path.join(env.local, 'swap', 'in.txt'), 'new\n');
+  fs.writeFileSync(path.join(env.local, 'z.bad'), 'new\n');
+  git(env.local, 'add', '-A');
+  const patch = spawnSync('git', ['diff', '--cached', '--binary', '--no-renames'], { cwd: env.local }).stdout;
+  git(env.local, 'reset', '-q', '--hard');
+  git(env.local, 'config', 'filter.bad.clean', 'cat');
+  git(env.local, 'config', 'filter.bad.smudge', 'false');
+  git(env.local, 'config', 'filter.bad.required', 'true');
+  assert.throws(() => applyPatch(env.local, patch, path.join(env.root, 'backup')), /all of them were put back/);
+  assert.equal(fs.readlinkSync(path.join(env.local, 'swap')), 'real');
+  assert.equal(read(env.local, 'real', 'in.txt'), 'real\n');
+});
+
 test('relay clean: worktrees that relay did not make keep their entry, and a locked one stops the removal', (t) => {
   const env = added(t);
   const mine = path.join(env.root, 'mine');
@@ -169,6 +193,9 @@ test('relay: a follow-up still gives its changes when git dropped the earlier on
   const second = env.send(['--continue', first.id, '--write'], { input: 'write a.txt four\n' }).view;
   assert.equal(second.patchError, undefined);
   assert.match(env.cli(['patch', second.id]).stdout, /\+three\r?\n\+four/);
+  const last = env.cli(['patch', second.id, '--last']);
+  assert.equal(last.code, 1);
+  assert.match(last.stderr, /without --last/);
 });
 
 test('relay: a record that was cut off or removed does not mislead the board', (t) => {
@@ -178,6 +205,9 @@ test('relay: a record that was cut off or removed does not mislead the board', (
   fs.appendFileSync(file, '{"n":');
   assert.equal(env.cli(['cancel', view.id]).code, 0);
   assert.match(read(file), /\n\{"phase":"end"/);
+  fs.writeFileSync(file, read(file).trimEnd());
+  assert.equal(env.cli(['result', view.id]).code, 1);
+  assert.match(read(file), /\}\n$/);
   const progress = openProgress(path.dirname(file), { id: view.id, sentAt: new Date().toISOString() });
   fs.rmSync(file);
   progress.add({ n: 9, age: 0, phase: 'say', text: 'late' });

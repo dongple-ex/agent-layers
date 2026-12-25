@@ -403,7 +403,7 @@ function opPatch(request) {
   }
   const file = path.join(jobDir(request.id), request.last ? 'last.patch' : 'all.patch');
   if (!fs.existsSync(file)) {
-    fail('no_patch', view.patchError || `job ${request.id} has no patch; only jobs started with --write have one`);
+    fail('no_patch', view.patchError || (request.last && view.lastPatchError) || `job ${request.id} has no patch; only jobs started with --write have one`);
   }
   return { patch: fs.readFileSync(file).toString('base64') };
 }
@@ -529,9 +529,11 @@ async function savePatches(job, dir, stopReason) {
     const tree = (await step(['write-tree'])).toString('utf8').trim();
     const diff = (from) => step(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', from, tree]);
     const all = await diff(job.base);
-    const last = await diff(previous);
     fs.writeFileSync(path.join(dir, 'all.patch'), all, { mode: 0o600 });
-    fs.writeFileSync(path.join(dir, 'last.patch'), last, { mode: 0o600 });
+    if (job.previousTree && !known) {
+      return { tree, patchBytes: all.length, lastPatchError: 'git no longer has what the earlier job collected, so its changes cannot be left out. Run relay patch without --last' };
+    }
+    fs.writeFileSync(path.join(dir, 'last.patch'), await diff(previous), { mode: 0o600 });
     return { tree, patchBytes: all.length };
   } finally {
     fs.rmSync(env.GIT_INDEX_FILE, { force: true });
