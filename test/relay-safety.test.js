@@ -99,13 +99,29 @@ test('relay clean: a follow-up that is just starting is not removed, one that st
   const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
   const claim = path.join(env.jobs, view.id, 'continued-by.json');
   fs.writeFileSync(claim, '{"id":"starting"}');
-  fs.mkdirSync(path.join(env.jobs, 'starting'));
+  const marker = path.join(env.jobs, 'starting', 'starting');
+  fs.mkdirSync(path.dirname(marker));
+  fs.writeFileSync(marker, '');
   assert.match(env.cli(['clean', view.id]).stderr, /starting is still running/);
   assert.ok(fs.existsSync(path.join(env.jobs, view.id, 'tree')));
   const old = new Date(Date.now() - 120000);
-  fs.utimesSync(claim, old, old);
+  fs.utimesSync(marker, old, old);
   assert.equal(env.cli(['clean', view.id]).code, 0);
   assert.deepEqual(fs.readdirSync(env.jobs), []);
+});
+
+test('relay clean: a first job that is just starting is not removed', (t) => {
+  const env = added(t);
+  const { view } = env.send([], { input: 'x' });
+  const dir = path.join(env.jobs, view.id);
+  assert.ok(fs.existsSync(path.join(dir, 'starting')));
+  fs.rmSync(path.join(dir, 'job.json'));
+  assert.match(env.cli(['clean', view.id]).stderr, /still running/);
+  assert.ok(fs.existsSync(dir));
+  const old = new Date(Date.now() - 120000);
+  fs.utimesSync(path.join(dir, 'starting'), old, old);
+  assert.equal(env.cli(['clean', view.id]).code, 0);
+  assert.equal(fs.existsSync(dir), false);
 });
 
 test('relay clean: only one removal runs at a time, and a job being removed is not continued', (t) => {

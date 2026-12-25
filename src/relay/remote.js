@@ -203,11 +203,12 @@ function claimChain(id) {
   }
 }
 
-function isBusy(id, index, chain) {
+function isBusy(id) {
   if (fs.existsSync(path.join(jobDir(id), 'job.json'))) {
     return jobState(id).state === 'running';
   }
-  return index > 0 && Date.now() - fs.statSync(path.join(jobDir(chain[index - 1]), 'continued-by.json')).mtimeMs < STARTING_MS;
+  const starting = fs.statSync(path.join(jobDir(id), 'starting'), { throwIfNoEntry: false });
+  return Boolean(starting) && Date.now() - starting.mtimeMs < STARTING_MS;
 }
 
 function opHello(request) {
@@ -308,6 +309,7 @@ async function opStart(request) {
   const job = { id: request.id, createdAt: Date.now(), write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
   let continued = false;
   try {
+    fs.writeFileSync(path.join(dir, 'starting'), '', { mode: 0o600 });
     if (request.parent) {
       const from = continueFrom(request);
       continued = true;
@@ -418,7 +420,9 @@ async function opCancel(request) {
 }
 
 function opClean(request) {
-  jobState(request.id);
+  if (!fs.existsSync(jobDir(request.id))) {
+    fail('not_found', `no job ${request.id} on this machine`);
+  }
   const { chain, claim } = claimChain(request.id);
   const notes = [];
   try {
