@@ -5,8 +5,9 @@ import { exists, listFiles, readText, writeTextAtomic } from '../util/fsx.js';
 import { error, info, printable, table, warn } from '../util/log.js';
 import { run } from '../util/proc.js';
 import { bundleMissing, localGit, localRepo } from './bundle.js';
+import { openProgress, progressFile } from './progress.js';
 import { defaultKey, ensureKey, registrationLine } from './setup.js';
-import { call, callAgain, relayError, sleep } from './transport.js';
+import { call, callAgain, followAgain, relayError, sleep } from './transport.js';
 
 const EXIT_CODES = { E_RELAY_INPUT: 2, E_RELAY_CONNECTION: 4 };
 const COMMON = { json: 'switch', quiet: 'switch', q: 'switch', home: 'value', source: 'value' };
@@ -26,7 +27,7 @@ const TARGET_RE = /^(?:[A-Za-z_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.:-]*$/;
 const REMOTE_COMMAND_RE = /^[A-Za-z0-9/~][A-Za-z0-9._/~+-]*$/;
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 const MAY_HAVE_STARTED = new Set(['E_RELAY_CONNECTION', 'E_RELAY_REMOTE', 'E_RELAY_NOT_STARTED']);
-const WAIT_SECONDS = 25;
+const PROGRESS_WIDTH = 160;
 const DEFAULT_MINUTES = 60;
 const MAX_MINUTES = 1440;
 
@@ -102,11 +103,15 @@ function getHost(ctx, name) {
   return hosts[name];
 }
 
+function jobsDir(ctx) {
+  return path.join(relayDir(ctx), 'jobs');
+}
+
 function jobFile(ctx, id) {
   if (!JOB_RE.test(id)) {
     throw inputError(`bad job id: ${id}`);
   }
-  return path.join(relayDir(ctx), 'jobs', `${id}.json`);
+  return path.join(jobsDir(ctx), `${id}.json`);
 }
 
 function getJob(ctx, id) {
@@ -198,8 +203,7 @@ function explainAddFailure(host, name, err) {
 }
 
 function storedJobs(ctx) {
-  const dir = path.join(relayDir(ctx), 'jobs');
-  return listFiles(dir, { recursive: false }).filter((f) => f.rel.endsWith('.json')).map((f) => readStored(f.abs, null));
+  return listFiles(jobsDir(ctx), { recursive: false }).filter((f) => f.rel.endsWith('.json')).map((f) => readStored(f.abs, null));
 }
 
 function cmdList(ctx, flags) {
@@ -330,7 +334,8 @@ async function cmdSend(ctx, flags, name, inline) {
   const where = flags.repo ? repositoryRequest(ctx, host, flags) : { dir: flags.dir };
   const base = parent ? parent.base : where.base || null;
   const file = jobFile(ctx, id);
-  writeStored(file, { id, host: name, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString() });
+  const job = { id, host: name, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString() };
+  writeStored(file, job);
   try {
     await startJob(host, { ...where, id, prompt, write: Boolean(flags.write), parent: parent?.id, model: flags.model, codex: host.codex, maxMinutes });
   } catch (err) {
@@ -340,25 +345,47 @@ async function cmdSend(ctx, flags, name, inline) {
     fs.rmSync(file, { force: true });
     throw err;
   }
+  openProgress(jobsDir(ctx), job).accepted();
   if (flags['no-wait']) {
     info(flags.json ? JSON.stringify({ id, host: name, state: 'running' }) : id);
     return 0;
   }
   process.stderr.write(`Job ${id} started on ${name}\n`);
-  return waitAndPrint(host, { id }, flags);
+  return waitAndPrint(ctx, host, job, flags);
 }
 
 function cmdResult(ctx, flags, id) {
   const job = getJob(ctx, id);
-  return waitAndPrint(getHost(ctx, job.host), job, flags);
+  return waitAndPrint(ctx, getHost(ctx, job.host), job, flags);
 }
 
-async function waitAndPrint(host, { id }, flags) {
+function printRow(row) {
+  const text = { start: `${row.tool} ${row.summary || ''}`, failed: `${row.tool} failed`, say: row.text }[row.phase];
+  if (text) {
+    process.stderr.write(`  ${printable(text).replace(/\s+/g, ' ').slice(0, PROGRESS_WIDTH)}\n`);
+  }
+}
+
+async function waitAndPrint(ctx, host, job, flags) {
+  const { id } = job;
+  const progress = openProgress(jobsDir(ctx), job);
+  const onMessage = ({ row }) => {
+    const added = row ? progress.add(row) : progress.beat();
+    if (added && process.stderr.isTTY && !flags.json) {
+      printRow(added);
+    }
+  };
   let view;
   try {
-    do {
-      view = await callAgain(host, { op: 'status', id, waitSeconds: flags['no-wait'] ? 0 : WAIT_SECONDS }, { onRetry: retryNote });
-    } while (view.state === 'running' && !flags['no-wait']);
+    if (flags['no-wait']) {
+      view = await callAgain(host, { op: 'status', id }, { onRetry: retryNote });
+    } else {
+      progress.accepted();
+      do {
+        view = await followAgain(host, { id, after: progress.last }, { onMessage, onRetry: retryNote });
+      } while (view.state === 'running');
+    }
+    progress.end(view);
   } catch (err) {
     if (err.code === 'E_RELAY_CONNECTION') {
       throw relayError('connection', `${err.message}\nThe job is not affected. Get its result later with: agent-layers relay result ${id}`);
@@ -383,6 +410,9 @@ function printView(view) {
   }
   if (view.patchError) {
     notes.push(`The code changes could not be collected: ${view.patchError}`);
+  }
+  if (view.progressError) {
+    notes.push(`Live progress stopped early: ${view.progressError}`);
   }
   process.stderr.write(`${printable(notes.join('\n'))}\n`);
 }
@@ -423,6 +453,7 @@ async function cmdPatch(ctx, flags, id) {
 async function cmdCancel(ctx, flags, id) {
   const job = getJob(ctx, id);
   const view = await callAgain(getHost(ctx, job.host), { op: 'cancel', id }, { onRetry: retryNote });
+  openProgress(jobsDir(ctx), job).end(view);
   info(flags.json ? JSON.stringify(view, null, 2) : `Job ${id}: ${view.state}`);
   return 0;
 }
@@ -440,6 +471,7 @@ async function cmdClean(ctx, flags, id) {
   }
   for (const done of cleaned) {
     fs.rmSync(jobFile(ctx, done), { force: true });
+    fs.rmSync(progressFile(jobsDir(ctx), done), { force: true });
   }
   info(flags.json ? JSON.stringify({ cleaned }) : `Removed from ${job.host}: ${cleaned.join(', ')}`);
   return 0;

@@ -496,7 +496,7 @@ function board(ctx, args) {
 
 test('the command prints one view, finds a run by its first characters and rejects bad input', () => {
   const ctx = context();
-  assert.match(board(ctx, ['--once']).stdout, /no workflow runs here/);
+  assert.match(board(ctx, ['--once']).stdout, /no workflow runs or relay jobs here/);
   writeRun(ctx, RUN, eventsOf(STORY));
   assert.match(board(ctx, ['--once']).stdout, /11111111 {2}RUNNING/);
   assert.equal(JSON.parse(board(ctx, ['1111', '--json']).stdout).id, RUN);

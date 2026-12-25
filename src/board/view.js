@@ -80,7 +80,42 @@ function planView(item, now, isPrivate) {
   return { id: item.id, kind: 'plan', status: item.status, reason: null, alerts: item.alerts, steps: { done: 0, total: 0 }, current: 'plan', stations, rework: 0, totalMs: dwellMs, createdAt: new Date(item.startedAt).toISOString(), updatedAt: new Date(item.endedAt || item.startedAt).toISOString(), usage: usageTotals([]), lastTool: item.lastTool ? toolView(item.lastTool, isPrivate) : null, actor: { station: 'plan', maker: item.lastTool ? item.ai : 'ai', action: failed ? 'stop' : actionOf('plan', item, 0) } };
 }
 
+function relayView(item, now, isPrivate) {
+  const { end, job, lastMessage } = item;
+  const updatedAt = end ? end.at : item.seenAt;
+  const openMs = Math.max(0, (item.status === 'RUNNING' ? now : item.seenAt) - item.startedAt);
+  const action = { RUNNING: actionOf(null, item, 0), SUCCEEDED: 'done' }[item.status] || 'stop';
+  return {
+    id: item.id,
+    kind: 'relay',
+    status: item.status,
+    reason: item.reason,
+    alerts: item.alerts,
+    steps: { done: 0, total: 0 },
+    current: null,
+    stations: null,
+    rework: 0,
+    totalMs: end ? (end.seconds ?? 0) * 1000 : openMs,
+    createdAt: new Date(item.startedAt).toISOString(),
+    updatedAt: new Date(updatedAt).toISOString(),
+    usage: { ...usageTotals([]), outputTokens: end?.outputTokens ?? null },
+    lastTool: item.lastTool ? toolView(item.lastTool, isPrivate) : null,
+    actor: item.status === 'NOT WATCHED' ? null : { station: null, maker: 'codex', action },
+    write: job.write,
+    pc: isPrivate ? job.host : null,
+    title: isPrivate ? maskText(job.title) : null,
+    lastMessage: isPrivate && lastMessage ? lastMessage.text : null,
+  };
+}
+
+export function itemId(item) {
+  return item.kind === 'run' ? item.lane.id : item.id;
+}
+
 export function laneView(item, { now, isPrivate = false }) {
+  if (item.kind === 'relay') {
+    return relayView(item, now, isPrivate);
+  }
   if (item.kind === 'plan') {
     return planView(item, now, isPrivate);
   }
@@ -119,6 +154,7 @@ export function detailView(item, timeline, { now, isPrivate = false }) {
     calls: timeline.calls.map((c) => callView(c, isPrivate)),
     checks: lane ? lane.checks.map((c) => ({ at: new Date(c.at).toISOString(), total: c.total, failed: c.failed, names: isPrivate ? c.names : null })) : [],
     outsideTools: timeline.outside.map((t) => toolView(t, isPrivate)),
+    messages: (timeline.messages || []).map((m) => ({ at: new Date(m.at).toISOString(), text: isPrivate ? m.text : null })),
     toolSource: timeline.source,
     toolRowsUnreadable: timeline.damaged,
     lastError: isPrivate && lane && lane.lastError ? maskText(lane.lastError).slice(0, MAX_ERROR) : null,
@@ -141,7 +177,7 @@ export function summaryView(lanes) {
 
 export const TABS = {
   all: () => true,
-  active: (l) => ['RUNNING', 'PLANNING', 'PLANNED'].includes(l.status),
+  active: (l) => ['RUNNING', 'PLANNING', 'PLANNED', 'NOT WATCHED'].includes(l.status),
   stopped: (l) => ['BLOCKED', 'INTERRUPTED', 'LOST', 'UNREADABLE', 'FAILED', 'PLAN FAILED', 'CANCELLED'].includes(l.status),
   done: (l) => l.status === 'SUCCEEDED',
 };

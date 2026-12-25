@@ -14,7 +14,7 @@ const LOOK = {
 };
 const PULSE = [' \u28be\u28ff\u2877', ' \u2810\u28ff\u2802'];
 const WIRE = '\u2809\u2812\u2824\u2824\u2812\u2809';
-const STATUS_STYLE = { RUNNING: 'yellow', PLANNING: 'yellow', SUCCEEDED: 'green', PLANNED: 'cyan' };
+const STATUS_STYLE = { RUNNING: 'yellow', PLANNING: 'yellow', SUCCEEDED: 'green', PLANNED: 'cyan', 'NOT WATCHED': 'dim' };
 const ALERT_TEXT = { 'loop-risk': 'same failure repeats', slow: 'slow AI call', 'owner-lost': 'process is gone', 'check-planning': 'planning for over 30m, check it', unreadable: 'records cannot be read' };
 const TOOL_STYLE = { ok: 'green', ended: null, failed: 'red', running: 'yellow', 'no-result': 'dim' };
 export const BUDDY_MIN_WIDTH = 70;
@@ -45,10 +45,30 @@ export function lightLines(lane, width, frame, buddy = false) {
   ];
 }
 
+function relayLines(lane, width, frame, buddy) {
+  const lines = buddy && lane.actor && width >= BUDDY_MIN_WIDTH ? buddyLines(lane.actor, { width, left: 4, frame }) : [];
+  if (lane.status === 'NOT WATCHED') {
+    lines.push(...wrapLine([[`    no news since ${clock(lane.updatedAt)}: nobody waits for it on this PC, or the connection is down`, 'dim']], width));
+  }
+  if (lane.title) {
+    lines.push([['    prompt ', 'dim'], [lane.title, null]]);
+  }
+  if (lane.lastMessage) {
+    lines.push([['    codex says ', 'dim'], [lane.lastMessage, null]]);
+  }
+  return lines;
+}
+
+function bodyLines(lane, width, frame, buddy) {
+  return (lane.kind === 'relay' ? relayLines : lightLines)(lane, width, frame, buddy);
+}
+
 function headLine(lane, selected, isShort) {
   const statusStyle = STATUS_STYLE[lane.status] || 'red';
-  const segments = [[selected ? '> ' : '  ', 'cyan'], [lane.id.slice(0, 8), selected ? 'bold' : null], ['  ', null], [pad(lane.status, 12), statusStyle]];
-  if (isShort) {
+  const segments = [[selected ? '> ' : '  ', 'cyan'], [lane.kind === 'relay' ? lane.id : lane.id.slice(0, 8), selected ? 'bold' : null], ['  ', null], [pad(lane.status, 12), statusStyle]];
+  if (lane.kind === 'relay') {
+    segments.push([` relay to ${lane.pc || 'another PC'}${lane.write ? ', may edit' : ''} `, 'cyan']);
+  } else if (isShort) {
     segments.push(...STATIONS.flatMap((name) => [[LOOK[lane.stations[name].state].mini, LOOK[lane.stations[name].state].style], [' ', null]]));
   }
   segments.push([` ${pad(duration(lane.totalMs || null), 7)}`, null]);
@@ -78,7 +98,7 @@ export function laneBlock(lane, { width, selected, frame, buddy = false }) {
   if (!open) {
     return wrapLine(headLine(lane, false, true), width);
   }
-  const lines = [...wrapLine(headLine(lane, selected, false), width), ...lightLines(lane, width, frame, buddy && selected)];
+  const lines = [...wrapLine(headLine(lane, selected, false), width), ...bodyLines(lane, width, frame, buddy && selected)];
   if (lane.lastTool) {
     const { kind, detail } = toolLabel(lane.lastTool);
     lines.push([['    last tool ', 'dim'], [kind, 'cyan'], [` ${lane.lastTool.status} at ${clock(lane.lastTool.at)} ${detail}`, null]]);
@@ -137,15 +157,24 @@ export function timelineLines(detail) {
     const text = check.failed > 0 ? `${check.failed} of ${check.total} failed` : `${check.total} passed`;
     items.push({ at: check.at, order: i, lines: [[[`${clock(check.at)}  `, 'dim'], [pad('check', 8), 'bold'], [text, check.failed > 0 ? 'red' : 'green'], [check.names && check.names.length > 0 ? `  ${check.names.join(', ')}` : '', 'dim']]] });
   });
+  detail.messages.forEach((message, i) => {
+    items.push({ at: message.at, order: i, lines: [[[`${clock(message.at)}    `, 'dim'], [pad('says', 9), 'bold'], [message.text ?? '(hidden)', message.text === null ? 'dim' : null]]] });
+  });
+  if (detail.kind === 'relay') {
+    items.push(...detail.outsideTools.map((tool, i) => ({ at: tool.at, order: i, lines: [toolLine(tool)] })));
+  }
   items.sort((a, b) => a.at.localeCompare(b.at) || a.order - b.order);
   const lines = items.flatMap((item) => item.lines);
-  if (detail.outsideTools.length > 0) {
+  if (detail.kind !== 'relay' && detail.outsideTools.length > 0) {
     lines.push([['tools outside any recorded call', 'dim']], ...detail.outsideTools.map(toolLine));
   }
   return lines;
 }
 
 function toolNote(detail) {
+  if (detail.kind === 'relay') {
+    return `tool calls: reported by the other PC while this PC waits for the job${detail.toolRowsUnreadable > 0 ? `, ${detail.toolRowsUnreadable} rows unreadable` : ''}`;
+  }
   if (detail.toolSource === 'hook') {
     return `tool calls: recorded by the board hook${detail.toolRowsUnreadable > 0 ? `, ${detail.toolRowsUnreadable} rows unreadable` : ''}`;
   }
@@ -159,7 +188,11 @@ export function commandLines(lane) {
   if (lane.kind === 'plan') {
     return [];
   }
-  const line = (text) => [['  agent-layers workflow ', 'dim'], [text, 'cyan']];
+  const line = (text) => [[`  agent-layers ${lane.kind === 'relay' ? 'relay' : 'workflow'} `, 'dim'], [text, 'cyan']];
+  if (lane.kind === 'relay') {
+    const isOpen = ['RUNNING', 'NOT WATCHED'].includes(lane.status);
+    return [line(`result ${lane.id}`), line(`${isOpen ? 'cancel' : 'clean'} ${lane.id}`)];
+  }
   const lines = [line(`report ${lane.id}`)];
   if (lane.status === 'RUNNING') {
     lines.push(line(`cancel ${lane.id}`));
@@ -172,7 +205,7 @@ export function commandLines(lane) {
 }
 
 export function detailHead(detail, { width, frame, buddy = false }) {
-  const lines = [...wrapLine(headLine(detail, true, false), width), ...lightLines(detail, width, frame, buddy), []];
+  const lines = [...wrapLine(headLine(detail, true, false), width), ...bodyLines(detail, width, frame, buddy), []];
   if (detail.lastError) {
     lines.push(...wrapLine([['  last error ', 'red'], [detail.lastError, null]], width));
   }

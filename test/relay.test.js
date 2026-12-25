@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const BIN = fileURLToPath(new URL('../bin/agent-layers.js', import.meta.url));
@@ -214,4 +214,64 @@ test('relay: a job that may have started stays in the list', (t) => {
   assert.equal(r.code, 1);
   const id = r.stderr.match(/relay result (\S+)"/)[1];
   assert.match(env.cli(['list']).stdout, new RegExp(id));
+});
+
+test('relay: the board shows what the other PC is doing while the job runs, and one broken line does not cost the answer', async (t) => {
+  const env = added(t);
+  const { view } = env.send(['--no-wait'], { input: 'PROMPT-X\nwork\n' });
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH');
+  const waiting = spawn(process.execPath, [BIN, 'relay', 'result', view.id, '--json', '--home', env.home], { env: { ...process.env, [pathKey]: `${env.bin}${path.delimiter}${process.env[pathKey]}`, FAKE_SSH_MODE: 'live', FAKE_SSH_STATE: env.state, FAKE_REMOTE_HOME: env.remote } });
+  let stdout = '';
+  waiting.stdout.setEncoding('utf8').on('data', (text) => {
+    stdout += text;
+  });
+  const closed = new Promise((resolve) => waiting.on('close', resolve));
+  const board = (...args) => {
+    const r = spawnSync(process.execPath, [BIN, 'board', view.id, ...args, '--home', env.home], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  let live;
+  for (let i = 0; i < 40; i += 1) {
+    live = JSON.parse(board('--json', '--private'));
+    if (live.lastTool?.status === 'running') {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  assert.equal(live.status, 'RUNNING');
+  assert.deepEqual(live.outsideTools.map((tool) => [tool.kind, tool.status]), [['run', 'failed'], ['edit', 'ok'], ['run', 'running']]);
+  assert.match(live.lastMessage, /MESSAGE-X/);
+  const stored = path.join(env.home, '.agent-layers', 'relay', 'jobs', `${view.id}.progress.jsonl`);
+  assert.doesNotMatch(fs.readFileSync(stored, 'utf8'), /ghp_/);
+  for (const text of [board('--json'), board('--once')]) {
+    assert.doesNotMatch(text, /MESSAGE-X|COMMAND-X|FILE-X|PROMPT-X|"pc": "pc"/);
+  }
+  assert.match(board('--once', '--private'), /COMMAND-X/);
+  fs.appendFileSync(stored, '{"n":\n');
+  fs.writeFileSync(path.join(env.state, 'go'), '');
+  assert.equal(await closed, 0);
+  assert.equal(JSON.parse(JSON.parse(stdout).answer).separators, '\u2028\u2029');
+  const done = JSON.parse(board('--json'));
+  assert.equal(done.status, 'SUCCEEDED');
+  assert.equal(done.outsideTools.at(-1).status, 'ok');
+  assert.equal(env.cli(['result', view.id]).code, 0);
+  const rows = fs.readFileSync(stored, 'utf8').split('\n').filter((line) => line && line !== '{"n":').map((line) => JSON.parse(line));
+  assert.equal(rows.filter((row) => row.phase === 'end').length, 1);
+  assert.equal(new Set(rows.filter((row) => row.n).map((row) => row.n)).size, rows.filter((row) => row.n).length);
+  assert.equal(env.cli(['clean', view.id]).code, 0);
+  assert.equal(fs.existsSync(stored), false);
+});
+
+test('relay: a job nobody waits for is shown as not watched', (t) => {
+  const env = added(t);
+  const { view } = env.send(['--no-wait'], { input: 'hang\n' });
+  const stored = path.join(env.home, '.agent-layers', 'relay', 'jobs', `${view.id}.progress.jsonl`);
+  const before = new Date(Date.now() - 60000);
+  fs.utimesSync(stored, before, before);
+  const shown = spawnSync(process.execPath, [BIN, 'board', '--once', '--home', env.home], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } }).stdout;
+  assert.match(shown, /NOT WATCHED/);
+  assert.match(shown, /running 0/);
+  assert.equal(env.cli(['cancel', view.id]).code, 0);
+  assert.match(spawnSync(process.execPath, [BIN, 'board', view.id, '--once', '--home', env.home], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } }).stdout, /CANCELLED[\s\S]*relay clean/);
 });

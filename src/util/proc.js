@@ -55,7 +55,7 @@ function windowsShimInvocation(resolved, args) {
   return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
 }
 
-function invocation(cmd, args, env) {
+export function invocation(cmd, args, env) {
   const resolved = which(cmd, env || process.env) || cmd;
   if (IS_WIN && /\.(cmd|bat)$/i.test(resolved)) {
     return windowsShimInvocation(resolved, args);

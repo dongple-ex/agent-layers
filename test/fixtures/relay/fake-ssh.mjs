@@ -31,17 +31,17 @@ if (mode === 'broken-start' && isStart) {
   process.exit(134);
 }
 const env = { ...process.env, HOME: process.env.FAKE_REMOTE_HOME, USERPROFILE: process.env.FAKE_REMOTE_HOME };
-const r = spawnSync(process.execPath, ['--input-type=module', '-'], { input, env, cwd: env.HOME });
+const r = spawnSync(process.execPath, ['--input-type=module', '-'], { input, env, cwd: env.HOME, stdio: ['pipe', mode === 'live' ? 'inherit' : 'pipe', 'pipe'] });
 if (mode === 'drop-start-reply' && isStart) {
   process.stderr.write('client_loop: send disconnect: Connection reset\n');
   process.exit(255);
 }
-if (mode === 'drop-once' && !isStart && !fs.existsSync(path.join(state, 'dropped')) && input.includes('await handle({"op":"status"')) {
+if (mode === 'drop-once' && !isStart && !fs.existsSync(path.join(state, 'dropped')) && input.includes('await handle({"op":"follow"')) {
   fs.writeFileSync(path.join(state, 'dropped'), '');
   process.stderr.write('Timeout, server not responding.\n');
   process.exit(255);
 }
 process.stdout.write('Welcome to the fake PC\n');
-process.stdout.write(r.stdout);
+process.stdout.write(r.stdout || '');
 process.stderr.write(r.stderr);
 process.exitCode = r.status;

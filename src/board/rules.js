@@ -10,6 +10,7 @@ export const RULES = {
   planGoneSeconds: 3,
   planStaleMinutes: 30,
   planForgetHours: 24,
+  relayQuietSeconds: 30,
 };
 
 export const STOP_CODES = new Set([

@@ -4,6 +4,7 @@ import { lockIsStale, RUN_ID_RE, workflowsDir } from '../workflow/store.js';
 import { DEFAULT_LIMITS } from '../workflow/schema.js';
 import { applyEvent, applyPlanning, newLane } from './reduce.js';
 import { makerOf } from './buddy.js';
+import { createRelaySource } from './relay.js';
 import { ENDED, RULES } from './rules.js';
 import { newTail, readNewLines } from './tail.js';
 import { attachTools, listSessionFolders, newToolLog, pickPlanLog, readHookLog, readSessionLogs } from './tools.js';
@@ -51,6 +52,7 @@ function statOrNull(file) {
 export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
   const runsDir = workflowsDir(ctx);
   const defaultRoot = path.join(ctx.paths.stateDir, 'worktrees');
+  const relays = createRelaySource(ctx, { limit });
   const entries = new Map();
   const planning = new Map();
   const hookLogs = new Map();
@@ -123,6 +125,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
         hookLogs.set(id, { tail: newTail(path.join(toolLogDir(ctx), `${id}.jsonl`)), log: newToolLog('hook') });
       }
     }
+    relays.discover(wanted);
     sessionFolders = null;
     discoveredAt = now;
   }
@@ -192,6 +195,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
     for (const log of hookLogs.values()) {
       readHookLog(log);
     }
+    relays.poll();
     settlePlanning(now);
   }
 
@@ -219,6 +223,10 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
   }
 
   function timeline(id) {
+    const relay = relays.timeline(id);
+    if (relay) {
+      return relay;
+    }
     const entry = entries.get(id);
     if (!entry) {
       const hook = hookLogs.get(id);
@@ -283,7 +291,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
       const stale = p.goneAt === null && now - p.startedAt > RULES.planStaleMinutes * 60000;
       return { kind: 'plan', id: p.id, ai: hookLogs.get(p.id)?.log.ai, startedAt: p.startedAt, endedAt: p.goneAt, status: p.failed ? 'PLAN FAILED' : 'PLANNING', alerts: stale ? ['check-planning'] : [], lastTool: p.goneAt === null ? lastTool(p.id) : null, openTool: p.goneAt === null ? openTool(p.id) : null };
     });
-    return [...plans, ...runs];
+    return [...plans, ...runs, ...relays.items(now)];
   }
 
   return {
@@ -295,7 +303,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
       discoveredAt = -Infinity;
     },
     find(prefix) {
-      const ids = [...new Set([...readFolders(runsDir), ...planning.keys()])];
+      const ids = [...new Set([...readFolders(runsDir), ...planning.keys(), ...relays.ids()])];
       return ids.filter((id) => id.startsWith(String(prefix).toLowerCase()));
     },
   };

@@ -5,7 +5,7 @@ import { detailHead, headerLines, laneBlock, timelineLines } from './render.js';
 import { runScreen } from './screen.js';
 import { createSource } from './source.js';
 import { paintLine } from './text.js';
-import { detailView, laneView, sortLanes, summaryView } from './view.js';
+import { detailView, itemId, laneView, sortLanes, summaryView } from './view.js';
 
 const OPTIONS = new Set(['private', 'once', 'open', 'json', 'limit', 'worktree-root', 'home', 'source', 'quiet', 'q']);
 const PLAIN_WIDTH = 100;
@@ -15,7 +15,7 @@ function resolveRun(source, prefix) {
   if (found.length === 1) {
     return found[0];
   }
-  error(found.length === 0 ? `no workflow run starts with "${prefix}"` : `"${prefix}" matches ${found.length} runs; use more characters`);
+  error(found.length === 0 ? `no workflow run or relay job starts with "${prefix}"` : `"${prefix}" matches ${found.length} records; use more characters`);
   return null;
 }
 
@@ -36,10 +36,6 @@ async function openBoard(ctx, flags, id) {
   }
   info('asked Windows to open the board in a new window; press q there to close it');
   return 0;
-}
-
-function itemId(item) {
-  return item.kind === 'plan' ? item.id : item.lane.id;
 }
 
 export async function boardCommand(ctx, flags, positional) {
@@ -104,7 +100,7 @@ export async function boardCommand(ctx, flags, positional) {
   } else {
     lines = [...headerLines(summaryView(lanes), { now, isPrivate }), ...lanes.flatMap((lane) => laneBlock(lane, { width, selected: false, frame: 0 }))];
     if (lanes.length === 0) {
-      lines.push([['no workflow runs here', 'dim']]);
+      lines.push([['no workflow runs or relay jobs here', 'dim']]);
     }
   }
   info(lines.map((l) => paintLine(l, width, color)).join('\n'));

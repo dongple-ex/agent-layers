@@ -11,6 +11,10 @@ const MAX_PATCH_BYTES = 20 * 1024 * 1024;
 const START_WAIT_MS = 10000;
 const CANCEL_WAIT_MS = 15000;
 const KILL_GRACE_MS = 3000;
+const FOLLOW_MS = 10 * 60000;
+const BEAT_MS = 5000;
+const MAX_ROW_TEXT = 4000;
+const SHELL_WRAPPER = /^\S*sh -l?c (['"]?)([\s\S]*)\1$/;
 const IS_WIN = process.platform === 'win32';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -288,6 +292,32 @@ async function opStatus(request) {
   return view;
 }
 
+async function opFollow(request, emit) {
+  const tail = { file: path.join(jobDir(request.id), 'progress.jsonl'), offset: 0 };
+  const until = Date.now() + FOLLOW_MS;
+  let sent = request.after || 0;
+  let spokeAt = Date.now();
+  for (;;) {
+    const view = jobState(request.id);
+    for (const line of newLines(tail)) {
+      const { at, ...row } = JSON.parse(line);
+      if (row.n > sent) {
+        emit({ row: { ...row, age: Math.max(0, Date.now() - at) } });
+        sent = row.n;
+        spokeAt = Date.now();
+      }
+    }
+    if (view.state !== 'running' || Date.now() > until) {
+      return view;
+    }
+    if (Date.now() - spokeAt > BEAT_MS) {
+      emit({ beat: true });
+      spokeAt = Date.now();
+    }
+    await sleep(300);
+  }
+}
+
 function opPatch(request) {
   const view = jobState(request.id);
   if (view.state === 'running') {
@@ -360,6 +390,66 @@ function readEvents(file) {
   return seen;
 }
 
+function newLines(tail) {
+  if (!fs.existsSync(tail.file)) {
+    return [];
+  }
+  const fd = fs.openSync(tail.file, 'r');
+  try {
+    const buffer = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - tail.offset));
+    const filled = fs.readSync(fd, buffer, 0, buffer.length, tail.offset);
+    const end = buffer.subarray(0, filled).lastIndexOf(10) + 1;
+    tail.offset += end;
+    return buffer.toString('utf8', 0, end).split('\n').filter(Boolean);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function progressRow(event) {
+  const item = event.item || {};
+  if (item.type === 'agent_message') {
+    return event.type === 'item.completed' ? { phase: 'say', text: item.text } : null;
+  }
+  const [tool, summary] = {
+    command_execution: ['Bash', String(item.command ?? '').replace(SHELL_WRAPPER, '$2')],
+    file_change: ['apply_patch', (Array.isArray(item.changes) ? item.changes : []).map((c) => c.path).join(', ')],
+    web_search: ['WebSearch', item.query],
+    mcp_tool_call: [`${item.server}.${item.tool}`, null],
+  }[item.type] || [];
+  if (!tool) {
+    return null;
+  }
+  if (event.type === 'item.started') {
+    return { phase: 'start', id: item.id, tool, summary };
+  }
+  return event.type === 'item.completed' ? { phase: ['failed', 'declined'].includes(item.status) || item.exit_code > 0 ? 'failed' : 'ok', id: item.id, tool, summary } : null;
+}
+
+function newProgress(job, dir) {
+  const tail = { file: path.join(dir, 'events.jsonl'), offset: 0 };
+  const shorten = (text) => String(text).split(job.folder).join('.').split(os.homedir()).join('~').slice(0, MAX_ROW_TEXT);
+  let n = 0;
+  return () => {
+    const rows = [];
+    for (const line of newLines(tail)) {
+      let row;
+      try {
+        row = progressRow(JSON.parse(line));
+      } catch {
+        continue;
+      }
+      if (row) {
+        n += 1;
+        rows.push(JSON.stringify({ n, at: Date.now(), ...row, ...(row.summary ? { summary: shorten(row.summary) } : {}), ...(row.text ? { text: shorten(row.text) } : {}) }));
+      }
+    }
+    if (rows.length > 0) {
+      fs.appendFileSync(path.join(dir, 'progress.jsonl'), `${rows.join('\n')}\n`, { mode: 0o600 });
+    }
+  };
+}
+
 function killTree(child, signal) {
   if (IS_WIN) {
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
@@ -404,9 +494,22 @@ export async function runJob(dir) {
     stdio: ['pipe', out, err],
     env: { ...process.env, AGENT_LAYERS_RELAY_JOB: job.id },
   });
+  const readProgress = newProgress(job, dir);
+  let progressError = null;
+  const saveProgress = () => {
+    if (progressError) {
+      return;
+    }
+    try {
+      readProgress();
+    } catch (error) {
+      progressError = error.message;
+    }
+  };
   let stopped = null;
   let stoppedAt = 0;
   const watch = setInterval(() => {
+    saveProgress();
     if (!stopped && (fs.existsSync(path.join(dir, 'cancel')) || Date.now() - startedAt > job.maxMinutes * 60000)) {
       stopped = fs.existsSync(path.join(dir, 'cancel')) ? 'cancelled' : 'timeout';
       stoppedAt = Date.now();
@@ -427,10 +530,11 @@ export async function runJob(dir) {
   }
   fs.closeSync(out);
   fs.closeSync(err);
+  saveProgress();
   const events = readEvents(path.join(dir, 'events.jsonl'));
   const answerFile = path.join(dir, 'answer.md');
   const answer = fs.existsSync(answerFile) ? fs.readFileSync(answerFile, 'utf8') : '';
-  const result = { exitCode: ended.exitCode, session: events.session || job.session || null, usage: events.usage, seconds: Math.round((Date.now() - startedAt) / 1000), answer };
+  const result = { exitCode: ended.exitCode, session: events.session || job.session || null, usage: events.usage, seconds: Math.round((Date.now() - startedAt) / 1000), answer, ...(progressError ? { progressError } : {}) };
   if (stopped) {
     Object.assign(result, { state: stopped, reason: stopped === 'timeout' ? `stopped after ${job.maxMinutes} minutes` : 'cancelled' });
   } else if (ended.exitCode === 0 && answer.trim()) {
@@ -450,14 +554,15 @@ export async function runJob(dir) {
   writeJson(path.join(dir, 'result.json'), result);
 }
 
-const OPERATIONS = { hello: opHello, refs: opRefs, start: opStart, status: opStatus, patch: opPatch, cancel: opCancel, clean: opClean };
+const OPERATIONS = { hello: opHello, refs: opRefs, start: opStart, status: opStatus, follow: opFollow, patch: opPatch, cancel: opCancel, clean: opClean };
 
 export async function handle(request) {
+  const emit = (message) => process.stdout.write(`\n${REPLY_MARK}${JSON.stringify(message)}\n`);
   let reply;
   try {
-    reply = { ok: true, value: await OPERATIONS[request.op](request) };
+    reply = { ok: true, value: await OPERATIONS[request.op](request, emit) };
   } catch (err) {
     reply = { ok: false, code: err.relayCode || 'error', message: err.message };
   }
-  process.stdout.write(`\n${REPLY_MARK}${JSON.stringify(reply)}\n`);
+  emit(reply);
 }

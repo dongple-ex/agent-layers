@@ -1,8 +1,10 @@
 import fs from 'node:fs';
-import { run } from '../util/proc.js';
+import { spawn } from 'node:child_process';
+import { invocation, run } from '../util/proc.js';
 
 const REPLY_MARK = '@@agent-layers-relay@@';
 const SOURCE = fs.readFileSync(new URL('./remote.js', import.meta.url), 'utf8');
+const SILENT_MS = 60000;
 const RETRY_SECONDS = [1, 2, 4, 8, 15, 30];
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -26,19 +28,29 @@ export function sshArgs(host) {
   ];
 }
 
-export function call(host, request, { timeoutSeconds = 60 } = {}) {
-  const body = request.op === 'start' ? { ...request, source: SOURCE } : request;
-  const r = run('ssh', sshArgs(host), { input: `${SOURCE}\nawait handle(${JSON.stringify(body)});\n`, timeout: timeoutSeconds * 1000 });
-  const line = r.stdout.split('\n').find((l) => l.startsWith(REPLY_MARK));
-  if (!line) {
-    const detail = (r.stderr.trim() || r.error?.message || `ssh ended with code ${r.code}`).slice(-2000);
-    throw relayError(r.code > 0 && r.code < 255 ? 'remote' : 'connection', detail);
-  }
-  const reply = JSON.parse(line.slice(REPLY_MARK.length));
+function program(request) {
+  return `${SOURCE}\nawait handle(${JSON.stringify(request)});\n`;
+}
+
+function lostReply(code, detail) {
+  return relayError(code > 0 && code < 255 ? 'remote' : 'connection', (detail || `ssh ended with code ${code}`).slice(-2000));
+}
+
+function openReply(reply) {
   if (!reply.ok) {
     throw relayError(reply.code, reply.message);
   }
   return reply.value;
+}
+
+export function call(host, request, { timeoutSeconds = 60 } = {}) {
+  const body = request.op === 'start' ? { ...request, source: SOURCE } : request;
+  const r = run('ssh', sshArgs(host), { input: program(body), timeout: timeoutSeconds * 1000 });
+  const line = r.stdout.split('\n').find((l) => l.startsWith(REPLY_MARK));
+  if (!line) {
+    throw lostReply(r.code, r.stderr.trim() || r.error?.message);
+  }
+  return openReply(JSON.parse(line.slice(REPLY_MARK.length)));
 }
 
 export async function callAgain(host, request, { onRetry = () => {}, ...options } = {}) {
@@ -54,4 +66,87 @@ export async function callAgain(host, request, { onRetry = () => {}, ...options 
     }
   }
   return call(host, request, options);
+}
+
+function follow(host, request, onMessage) {
+  const { file, args, verbatim } = invocation('ssh', sshArgs(host));
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { windowsHide: true, windowsVerbatimArguments: verbatim });
+    let reply = null;
+    let problem = '';
+    let silent = null;
+    const listen = () => {
+      clearTimeout(silent);
+      silent = setTimeout(() => {
+        problem = 'the other PC stopped answering';
+        child.kill();
+      }, SILENT_MS);
+    };
+    listen();
+    child.on('error', (err) => {
+      clearTimeout(silent);
+      reject(relayError('connection', err.message));
+    });
+    child.stdin.on('error', () => {});
+    child.stderr.setEncoding('utf8').on('data', (text) => {
+      problem = `${problem}${text}`.slice(-4000);
+    });
+    const readLine = (line) => {
+      if (!line.startsWith(REPLY_MARK)) {
+        return;
+      }
+      listen();
+      const message = JSON.parse(line.slice(REPLY_MARK.length));
+      if ('ok' in message) {
+        reply = message;
+      } else {
+        onMessage(message);
+      }
+    };
+    let rest = '';
+    child.stdout.setEncoding('utf8').on('data', (text) => {
+      const lines = `${rest}${text}`.split('\n');
+      rest = lines.pop();
+      try {
+        lines.forEach(readLine);
+      } catch (err) {
+        child.stdout.removeAllListeners('data');
+        child.kill();
+        reject(err);
+      }
+    });
+    child.on('close', (code) => {
+      clearTimeout(silent);
+      try {
+        if (!reply) {
+          throw lostReply(code, problem.trim());
+        }
+        resolve(openReply(reply));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    child.stdin.end(program({ op: 'follow', ...request }));
+  });
+}
+
+export async function followAgain(host, { id, after }, { onMessage, onRetry }) {
+  let last = after;
+  let failures = 0;
+  for (;;) {
+    try {
+      return await follow(host, { id, after: last }, (message) => {
+        failures = 0;
+        last = message.row ? message.row.n : last;
+        onMessage(message);
+      });
+    } catch (err) {
+      if (err.code !== 'E_RELAY_CONNECTION' || failures === RETRY_SECONDS.length) {
+        throw err;
+      }
+      onRetry(err, RETRY_SECONDS[failures]);
+      await sleep(RETRY_SECONDS[failures] * 1000);
+      failures += 1;
+    }
+  }
 }

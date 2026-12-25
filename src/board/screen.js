@@ -1,6 +1,6 @@
 import { detailHead, footerLine, headerLines, laneBlock, timelineLines } from './render.js';
 import { paintLine } from './text.js';
-import { detailView, laneView, sortLanes, summaryView, TABS } from './view.js';
+import { detailView, itemId, laneView, sortLanes, summaryView, TABS } from './view.js';
 
 const TICK_MS = 500;
 const LIST_BUDDY_HEIGHT = 24;
@@ -68,7 +68,7 @@ export function listFrame(source, ui, { width, height, now, isPrivate, buddy = f
   }
   const body = blocks.slice(first).flat().slice(0, room);
   if (lanes.length === 0) {
-    body.push([['  no workflow runs here', 'dim']]);
+    body.push([['  no workflow runs or relay jobs here', 'dim']]);
   }
   while (body.length < room) {
     body.push([]);
@@ -77,7 +77,7 @@ export function listFrame(source, ui, { width, height, now, isPrivate, buddy = f
 }
 
 export function detailFrame(source, ui, { width, height, now, isPrivate, buddy = false }) {
-  const item = source.lanes(now).find((i) => (i.kind === 'plan' ? i.id : i.lane.id) === ui.open);
+  const item = source.lanes(now).find((i) => itemId(i) === ui.open);
   if (!item) {
     ui.open = null;
     ui.scroll = null;
