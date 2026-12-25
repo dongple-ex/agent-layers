@@ -25,12 +25,13 @@ import { maskSecretFields } from './util/redact.js';
 import { loadReviewRules, planRuleChange, saveRuleChange, resolveReviewRules } from './review-rules.js';
 import { reviewSource, compareReviews, validateReviewDecisions, redactReview } from './review.js';
 import { workflowCommand } from './workflow/cli.js';
+import { relayCommand } from './relay/cli.js';
 
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const TEMPLATE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'init');
 const PERSONA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'persona');
 
-const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select']);
+const BOOLEAN_FLAGS = new Set(['yes', 'y', 'force', 'diff', 'json', 'quiet', 'q', 'help', 'h', 'show', 'overwrite', 'keep-agent-data', 'agent-data', 'remove-source', 'all', 'fast', 'no-removals', 'version', 'v', 'project-only', 'user-only', 'prune', 'write', 'packet', 'strict', 'select', 'no-wait', 'apply', 'last']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -1355,6 +1356,19 @@ Workflow (preview: runs the AI CLI named in the policy file; stop a run with Ctr
   workflow status <run-id> [--json]    show step states, attempts and budget use
   workflow report <run-id> [--json]    show check results, artifacts and remaining steps
 
+Relay (preview: hand a prompt to Codex on another PC over SSH and get the answer back; no git push or pull)
+  relay add <name> --host <user@address> [--port <n>] [--key <file>] [--node <path>] [--codex <path>]
+                                       create a key, print the line to register it, then check the PC
+  relay send <name> [<prompt>] [--prompt-file <file>] [--model <m>] [--max-minutes <n>] [--no-wait] [--json]
+                                       wait for the answer; --no-wait prints the job id instead
+       --repo <remote repo> [--write]  work on your last commit in a separate worktree; read-only without --write
+       --dir <remote folder>           read a folder that needs no matching commit
+       --continue <job> [--write]      go on with the same conversation and worktree
+  relay result <job> [--no-wait] [--json]
+  relay patch <job> [--last] [--out <file> | --apply]
+                                       show, save or apply the code changes; --last leaves out earlier jobs
+  relay cancel <job> | clean <job> | list | remove <name>
+
 Options
   --source <dir>   setup repository (default from ~/.agent-layers/config.jsonc)
   --home <dir>     use <dir> as the home directory (sandbox / testing)
@@ -1415,6 +1429,8 @@ export async function main(argv) {
       return cmdUninstall(ctx, flags);
     case 'workflow':
       return workflowCommand(ctx, flags, positional, { confirm });
+    case 'relay':
+      return relayCommand(ctx, flags, positional);
     default:
       error(`unknown command "${cmd}". Run "agent-layers help".`);
       return 2;

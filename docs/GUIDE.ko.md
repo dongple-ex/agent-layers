@@ -627,6 +627,54 @@ workflow 명령의 종료 코드는 다른 agent-layers 명령과 뜻이 다릅�
 ---
 ---
 
+## 다른 PC의 Codex에게 작업 맡기기 (preview)
+
+`agent-layers relay`는 다른 PC에 설치된 Codex에게 SSH로 프롬프트를 보내고 답변을 받아 출력합니다. 주고받을 때마다 내용을 복사하거나 commit, push, pull을 할 필요가 없습니다. PC 한 대에서 AI 도구의 서브에이전트만으로 충분하면 사용하지 않아도 됩니다.
+
+### 연결하기
+
+받는 PC에는 SSH 서버, git, Node.js 18.17 이상, 로그인한 Codex가 있어야 합니다. agent-layers는 설치하지 않아도 됩니다.
+
+1. 보내는 PC에서 `agent-layers relay add linux --host <계정>@<주소>`를 실행합니다. relay 전용 키를 만들고, 받는 PC에 붙여 넣을 한 줄을 출력합니다.
+2. 받는 PC의 터미널에 그 한 줄을 붙여 넣습니다.
+3. 1번 명령을 다시 실행합니다. Codex와 git을 확인한 뒤 `linux`라는 이름으로 등록합니다.
+
+> 이 키를 가진 사람은 받는 PC에서 그 계정으로 모든 명령을 실행할 수 있습니다. 직접 관리하는 PC에만 등록하십시오. 등록을 취소하려면 받는 PC의 `~/.ssh/authorized_keys`에서 `agent-layers-relay`로 끝나는 줄을 지웁니다.
+
+### 보내고 받기
+
+| 하는 일 | 명령 |
+| --- | --- |
+| 질문하고 답변 받기 | `agent-layers relay send linux "질문"` |
+| 긴 프롬프트를 파일로 보내기 | `agent-layers relay send linux --prompt-file prompt.md` |
+| 내 저장소의 마지막 커밋을 기준으로 코드 읽기 | `agent-layers relay send linux --repo work/my-repo "질문"` |
+| 코드 수정까지 맡기기 | `agent-layers relay send linux --repo work/my-repo --write "작업"` |
+| 같은 대화와 코드에서 이어 가기 | `agent-layers relay send linux --continue <작업 번호> [--write] "다음 작업"` |
+| 바뀐 코드 보기 / 내 저장소에 적용하기 | `agent-layers relay patch <작업 번호>` / `--apply` 추가 |
+| 기다리지 않고 보낸 뒤 나중에 받기 | `send`에 `--no-wait` 추가, 이후 `agent-layers relay result <작업 번호>` |
+| 중단하기 / 받는 PC의 작업 파일 지우기 | `agent-layers relay cancel <작업 번호>` / `agent-layers relay clean <작업 번호>` |
+
+- 여러 줄이거나 따옴표가 있는 프롬프트는 UTF-8 파일로 저장해 `--prompt-file`로 보냅니다. Windows PowerShell 5.1에서는 명령 인자의 큰따옴표와 파이프로 보낸 한글이 바뀔 수 있습니다.
+- `--repo`와 `--dir`에는 받는 PC의 폴더를 홈 폴더 기준 상대 경로로 적습니다. Git Bash는 `/`로 시작하는 경로를 Windows 경로로 바꾸므로 상대 경로가 안전합니다.
+- `--repo` 작업은 내 저장소 안에서 실행합니다. 받는 PC에 없는 커밋은 함께 보내므로 push하지 않아도 됩니다. 커밋하지 않은 변경은 보내지 않습니다.
+- `--write`가 없으면 Codex의 읽기 전용 샌드박스에서 실행합니다. `--write`를 붙여도 받는 PC의 원래 폴더가 아니라 별도 worktree에서 수정합니다. 이어 갈 때도 수정이 필요하면 `--write`를 다시 붙입니다.
+- 이어 간 작업의 `patch`에는 첫 작업부터 바뀐 내용이 모두 들어 있습니다. 앞 작업의 변경을 이미 적용했으면 `--last`를 붙입니다.
+- relay는 commit, push, merge를 하지 않습니다. `--apply`도 작업 폴더의 파일만 바꿉니다.
+- 연결이 끊겨도 작업은 계속되며, 다시 연결해 결과를 받습니다. 같은 프롬프트를 두 번 보내지 않습니다.
+- 작업은 기본 60분이 지나면 중단됩니다. `--max-minutes`로 바꿉니다.
+- 프롬프트와 답변은 받는 PC의 `~/.agent-layers/relay/jobs/`에 `clean`을 실행할 때까지 남습니다. 프롬프트에 비밀값을 넣지 마십시오.
+- 실행 중인 Codex에 추가 지시를 보낼 수는 없습니다. 끝난 뒤 `--continue`로 이어 갑니다.
+
+| 종료 코드 | 뜻 |
+| --- | --- |
+| 0 | 완료 |
+| 1 | 작업 실패, 중단, 시간 초과 또는 거부된 요청 |
+| 2 | 잘못된 입력 |
+| 3 | 사용자가 할 일이 있거나(`add`), 작업이 아직 실행 중임(`result --no-wait`) |
+| 4 | 연결 실패. 접수된 작업은 계속 실행됨 |
+
+받는 도구는 지금은 Codex만 지원합니다. 실제로 확인한 조합은 Windows에서 보내고 Linux에서 받는 경우이며, macOS와 Windows에서 받는 경우는 확인하지 않았습니다.
+
 # PART 4 — 점검과 문제 해결
 
 ## 점검 명령
@@ -774,6 +822,12 @@ npm install --global agent-layers
 | workflow (preview) | `agent-layers workflow report <run-id>` | 검사 결과, 산출물, 남은 단계, 보장하지 않는 범위를 보여 줍니다 | 예 |
 | workflow (preview) | `agent-layers workflow resume <run-id>` | 멈춘 실행을 이어 갑니다 | 아니요 |
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | 진행 중인 실행에 중단을 요청하고 결과를 기다립니다 | 아니요 |
+| relay (preview) | `agent-layers relay add <이름> --host <계정@주소>` | 다른 PC를 SSH로 연결하고 등록합니다 | 아니요 |
+| relay (preview) | `agent-layers relay send <이름> "<프롬프트>"` | 다른 PC의 Codex에게 작업을 보내고 답변을 받습니다 | 아니요 |
+| relay (preview) | `agent-layers relay result <작업 번호>` | 보낸 작업의 결과를 받습니다 | 예 |
+| relay (preview) | `agent-layers relay patch <작업 번호>` | 바뀐 코드를 보여 줍니다. `--apply`를 붙이면 내 저장소에 적용합니다 | 예 (`--apply`, `--out` 제외) |
+| relay (preview) | `agent-layers relay cancel <작업 번호>` / `clean <작업 번호>` | 작업을 중단하거나 작업 파일을 지웁니다 | 아니요 |
+| relay (preview) | `agent-layers relay list` / `remove <이름>` | 등록한 PC와 보낸 작업을 보여 주거나 PC 등록을 지웁니다 | `list`만 예 |
 
 여러 명령에서 함께 쓰는 옵션입니다.
 
