@@ -38,9 +38,10 @@ function jobDir(id) {
   return path.join(jobsRoot(), id);
 }
 
-function readJson(file) {
+function readJson(file, { emptyIsNull = false } = {}) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    const text = fs.readFileSync(file, 'utf8');
+    return emptyIsNull && text === '' ? null : JSON.parse(text);
   } catch (err) {
     if (err.code === 'ENOENT') {
       return null;
@@ -63,7 +64,7 @@ function isEmptyFile(file) {
 }
 
 function readLock(file) {
-  return isEmptyFile(file) ? null : readJson(file);
+  return readJson(file, { emptyIsNull: true });
 }
 
 function git(cwd, args, { env, allowFailure = false } = {}) {
@@ -166,13 +167,15 @@ function createDirectly(file, value) {
     throw err;
   }
   try {
-    fs.writeFileSync(fd, JSON.stringify(value));
+    try {
+      fs.writeFileSync(fd, JSON.stringify(value));
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch (err) {
-    fs.closeSync(fd);
     fs.rmSync(file, { force: true });
     throw err;
   }
-  fs.closeSync(fd);
   return true;
 }
 

@@ -7,7 +7,7 @@ const [option, turn] = (process.env.FAKE_CANCEL_AT || '').split(' ');
 const lateBytes = Number(process.env.FAKE_LATE_BYTES || 0);
 const faults = new Set((process.env.FAKE_FAULTS || '').split(' '));
 const { spawn } = childProcess;
-const { openSync, renameSync, writeFileSync } = fs;
+const { closeSync, openSync, renameSync, writeFileSync } = fs;
 let seen = 0;
 
 childProcess.spawn = (file, args, options) => {
@@ -36,6 +36,22 @@ if (faults.has('disk-full')) {
       throw Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' });
     }
     return writeFileSync(file, data, options);
+  };
+}
+if (faults.has('bad-close')) {
+  const locks = new Set();
+  fs.openSync = (file, flags, mode) => {
+    const fd = openSync(file, flags, mode);
+    if (flags === 'wx') {
+      locks.add(fd);
+    }
+    return fd;
+  };
+  fs.closeSync = (fd) => {
+    closeSync(fd);
+    if (locks.delete(fd)) {
+      throw Object.assign(new Error('EIO: cannot close'), { code: 'EIO' });
+    }
   };
 }
 if (faults.has('no-files-left')) {

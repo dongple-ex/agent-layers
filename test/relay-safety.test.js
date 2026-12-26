@@ -281,6 +281,7 @@ test('relay clean: jobs are continued and removed on a disk without hard links, 
   const env = added(t);
   const { view } = env.send([], { input: 'x' });
   assert.equal(env.cli(['clean', view.id], { env: { NODE_OPTIONS: FAULTS, FAKE_FAULTS: 'no-hard-links disk-full' } }).code, 1);
+  assert.equal(env.send(['--continue', view.id], { input: 'y', env: { NODE_OPTIONS: FAULTS, FAKE_FAULTS: 'no-hard-links bad-close' } }).code, 1);
   const plain = { NODE_OPTIONS: FAULTS, FAKE_FAULTS: 'no-hard-links' };
   const next = env.send(['--continue', view.id], { input: 'y', env: plain });
   assert.equal(next.view?.state, 'done', next.stderr);
