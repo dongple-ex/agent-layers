@@ -40,8 +40,7 @@ function jobDir(id) {
 
 function readJson(file) {
   try {
-    const text = fs.readFileSync(file, 'utf8');
-    return text === '' ? null : JSON.parse(text);
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
     if (err.code === 'ENOENT') {
       return null;
@@ -61,6 +60,10 @@ function writeJson(file, value) {
 
 function isEmptyFile(file) {
   return fs.statSync(file, { throwIfNoEntry: false })?.size === 0;
+}
+
+function readLock(file) {
+  return isEmptyFile(file) ? null : readJson(file);
 }
 
 function git(cwd, args, { env, allowFailure = false } = {}) {
@@ -148,21 +151,29 @@ function me() {
 }
 
 function isOwnerAlive(dir, name) {
-  const owner = readJson(path.join(dir, name));
+  const owner = readLock(path.join(dir, name));
   return Boolean(owner) && isAlive(owner);
 }
 
 function createDirectly(file, value) {
+  let fd;
   try {
-    fs.writeFileSync(file, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
-    return true;
+    fd = fs.openSync(file, 'wx', 0o600);
   } catch (err) {
     if (err.code === 'EEXIST') {
       return false;
     }
+    throw err;
+  }
+  try {
+    fs.writeFileSync(fd, JSON.stringify(value));
+  } catch (err) {
+    fs.closeSync(fd);
     fs.rmSync(file, { force: true });
     throw err;
   }
+  fs.closeSync(fd);
+  return true;
 }
 
 function createJson(file, value) {
@@ -190,7 +201,7 @@ function jobState(id) {
   if (!job) {
     fail('not_found', `no job ${id} on this machine`);
   }
-  const base = { id, session: job.session || null, write: job.write, folder: job.folder, continuedBy: readJson(path.join(dir, 'continued-by.json'))?.id || null };
+  const base = { id, session: job.session || null, write: job.write, folder: job.folder, continuedBy: readLock(path.join(dir, 'continued-by.json'))?.id || null };
   const result = readJson(path.join(dir, 'result.json'));
   if (result) {
     return { ...base, ...result };
@@ -209,7 +220,7 @@ function chainOf(id) {
     root = parent;
   }
   const chain = [];
-  for (let next = root; next && fs.existsSync(jobDir(next)); next = readJson(path.join(jobDir(next), 'continued-by.json'))?.id) {
+  for (let next = root; next && fs.existsSync(jobDir(next)); next = readLock(path.join(jobDir(next), 'continued-by.json'))?.id) {
     chain.push(next);
   }
   return chain;
@@ -250,7 +261,7 @@ function claimChain(id) {
     if (createJson(claim, { cleaning: true })) {
       return { chain, claim, isNew: true };
     }
-    const next = readJson(claim);
+    const next = readLock(claim);
     if (next ? !next.id || !fs.existsSync(jobDir(next.id)) : isEmptyFile(claim)) {
       writeJson(claim, { cleaning: true });
       return { chain, claim, isNew: false };
@@ -515,7 +526,7 @@ function isLeaf(folder, name) {
   const file = path.join(folder, name);
   try {
     for (let dir = path.dirname(file); dir.length > folder.length; dir = path.dirname(dir)) {
-      if (fs.lstatSync(dir).isSymbolicLink() || fs.existsSync(path.join(dir, '.git'))) {
+      if (fs.lstatSync(dir).isSymbolicLink()) {
         return false;
       }
     }
@@ -526,6 +537,21 @@ function isLeaf(folder, name) {
     }
     throw err;
   }
+}
+
+function foldersWithGit(folder, names) {
+  const parents = new Set();
+  for (const name of names) {
+    for (let dir = path.posix.dirname(name); dir !== '.'; dir = path.posix.dirname(dir)) {
+      parents.add(dir);
+    }
+  }
+  return [...parents].filter((dir) => fs.existsSync(path.join(folder, dir, '.git')));
+}
+
+function splitNames(out) {
+  const raw = out.toString('latin1').split('\0').filter(Boolean).map((name) => Buffer.from(name, 'latin1'));
+  return raw.filter((name) => Buffer.from(name.toString('utf8')).equals(name)).map((name) => name.toString('utf8'));
 }
 
 function watchedGit(job, dir, env, stopReason) {
@@ -608,7 +634,7 @@ async function savePatches(job, dir, stopReason) {
     const previous = known ? job.previousTree : job.base;
     await step(['read-tree', previous]);
     await step(['add', '-A']);
-    const changedSinceBase = async (to) => (await step(['diff', '--name-only', '-z', '--no-renames', job.base, to])).toString('utf8').split('\0').filter((name) => name && !name.includes('\ufffd'));
+    const changedSinceBase = async (to) => splitNames(await step(['diff', '--name-only', '-z', '--no-renames', job.base, to]));
     const sentFile = path.join(path.dirname(job.folder), 'sent.json');
     const stored = readJson(sentFile);
     const sent = new Set([...(stored || []), ...await changedSinceBase(previous)]);
@@ -618,7 +644,10 @@ async function savePatches(job, dir, stopReason) {
         (await changedSinceBase(earlier)).forEach((name) => sent.add(name));
       }
     }
-    const madeAgain = [...sent].filter((name) => isLeaf(job.folder, name));
+    const suspects = foldersWithGit(job.folder, sent);
+    const staged = suspects.length > 0 ? splitNames(await step(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...suspects])) : [];
+    const repositories = staged.filter((row) => row.startsWith('160000 ')).map((row) => `${row.slice(row.indexOf('\t') + 1)}/`);
+    const madeAgain = [...sent].filter((name) => isLeaf(job.folder, name) && !repositories.some((dir) => name.startsWith(dir)));
     if (madeAgain.length > 0) {
       await step(['--literal-pathspecs', 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], madeAgain.join('\0'));
     }

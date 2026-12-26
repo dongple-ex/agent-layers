@@ -38,6 +38,9 @@ for (const [, file, base64] of prompt.matchAll(/^bytes (\S+) (\S+)$/gm)) {
 for (const [, file, text] of prompt.matchAll(/^fill (\S+) (\S)$/gm)) {
   fs.writeFileSync(file, `${text.repeat(99)}\n`.repeat(115000));
 }
+for (const [, dir] of prompt.matchAll(/^mkdir (\S+)$/gm)) {
+  fs.mkdirSync(dir);
+}
 for (const [, hex] of prompt.matchAll(/^raw ([0-9a-f]+)$/gm)) {
   fs.writeFileSync(Buffer.from(hex, 'hex'), 'raw\n');
 }

@@ -7,7 +7,7 @@ const [option, turn] = (process.env.FAKE_CANCEL_AT || '').split(' ');
 const lateBytes = Number(process.env.FAKE_LATE_BYTES || 0);
 const faults = new Set((process.env.FAKE_FAULTS || '').split(' '));
 const { spawn } = childProcess;
-const { renameSync, writeFileSync } = fs;
+const { openSync, renameSync, writeFileSync } = fs;
 let seen = 0;
 
 childProcess.spawn = (file, args, options) => {
@@ -31,12 +31,19 @@ if (faults.has('no-hard-links')) {
 }
 if (faults.has('disk-full')) {
   fs.writeFileSync = (file, data, options) => {
-    if (options?.flag === 'wx') {
+    if (options?.flag === 'wx' || typeof file === 'number') {
       writeFileSync(file, '', options);
       throw Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' });
     }
     return writeFileSync(file, data, options);
   };
+}
+if (faults.has('no-files-left')) {
+  const refuse = () => {
+    throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+  };
+  fs.openSync = (file, flags, mode) => (flags === 'wx' ? refuse() : openSync(file, flags, mode));
+  fs.writeFileSync = (file, data, options) => (options?.flag === 'wx' ? refuse() : writeFileSync(file, data, options));
 }
 if (faults.has('disk-full-patch')) {
   fs.writeFileSync = (file, data, options) => {

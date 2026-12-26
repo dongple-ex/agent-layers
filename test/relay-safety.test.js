@@ -368,6 +368,45 @@ test('relay clean: empty lock files and a start folder left by a crash do not bl
   assert.deepEqual(fs.readdirSync(env.jobs), []);
 });
 
+test('relay: a claim that is already there survives a failed attempt to make it', (t) => {
+  const env = added(t);
+  const first = env.send([], { input: 'x' }).view;
+  const second = env.send(['--continue', first.id], { input: 'y' }).view;
+  const claim = path.join(env.jobs, first.id, 'continued-by.json');
+  assert.equal(env.send(['--continue', first.id], { input: 'z', env: { NODE_OPTIONS: FAULTS, FAKE_FAULTS: 'no-hard-links no-files-left' } }).code, 1);
+  assert.equal(JSON.parse(read(claim)).id, second.id);
+});
+
+test('relay: an empty .git folder does not turn a restored file into a deleted one', (t) => {
+  const env = added(t);
+  fs.mkdirSync(path.join(env.local, 'sub'));
+  fs.writeFileSync(path.join(env.local, 'sub', 'in.txt'), 'one\n');
+  git(env.local, 'add', '.');
+  git(env.local, 'commit', '-qm', 'folder');
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'delete sub/in.txt\n' }).view;
+  const second = env.send(['--continue', first.id, '--write'], { input: 'write sub/in.txt back\nwrite .gitignore in.txt\nmkdir sub/.git\n' }).view;
+  assert.equal(second.patchError, undefined);
+  const { stdout } = env.cli(['patch', second.id]);
+  assert.match(stdout, /\+back/);
+  assert.doesNotMatch(stdout, /deleted file/);
+});
+
+test('relay: a sent name with a replacement character stays in the patch', (t) => {
+  const env = added(t);
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'raw efbfbd2e78\n' }).view;
+  const second = env.send(['--continue', first.id, '--write'], { input: 'delete \ufffd.x\n' }).view;
+  const third = env.send(['--continue', second.id, '--write'], { input: 'raw efbfbd2e78\nwrite .gitignore *.x\n' }).view;
+  assert.match(env.cli(['patch', third.id]).stdout, /\+raw/);
+});
+
+test('relay clean: a job whose record was emptied is reported, not forgotten', (t) => {
+  const env = added(t);
+  const { view } = env.send([], { input: 'x' });
+  fs.writeFileSync(path.join(env.jobs, view.id, 'job.json'), '');
+  assert.equal(env.cli(['clean', view.id]).code, 1);
+  assert.ok(fs.existsSync(path.join(relayHome(env), 'jobs', `${view.id}.json`)));
+});
+
 test('relay clean: a start that died halfway leaves nothing in the repository', (t) => {
   const env = added(t);
   const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });
