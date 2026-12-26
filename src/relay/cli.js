@@ -356,17 +356,18 @@ async function cmdSend(ctx, flags, name, inline) {
   keepPrivate(ctx);
   const job = { id, host: name, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString(), senderPid: process.pid };
   writeStored(file, job);
+  const { senderPid, ...sent } = job;
   let started;
   try {
     started = await startJob(host, { ...where, id, prompt, write: Boolean(flags.write), parent: parent?.id, model: flags.model, codex: host.codex, maxMinutes });
   } catch (err) {
     if (MAY_HAVE_STARTED.has(err.code)) {
+      writeStored(file, sent);
       throw relayError(err.code.slice('E_RELAY_'.length), `${err.message}\nThe job may still have started. Check "agent-layers relay result ${id}" before you send it again`);
     }
     fs.rmSync(file, { force: true });
     throw err;
   }
-  const { senderPid, ...sent } = job;
   writeStored(file, sent);
   const progress = openProgress(jobsDir(ctx), job);
   progress.accepted();

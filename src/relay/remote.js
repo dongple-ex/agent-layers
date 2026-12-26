@@ -151,6 +151,7 @@ function createDirectly(file, value) {
     if (err.code === 'EEXIST') {
       return false;
     }
+    fs.rmSync(file, { force: true });
     throw err;
   }
 }
@@ -243,7 +244,7 @@ function claimChain(id) {
     const next = readJson(claim);
     if (next && (!next.id || !fs.existsSync(jobDir(next.id)))) {
       writeJson(claim, { cleaning: true });
-      return { chain, claim, isNew: Boolean(next.id) };
+      return { chain, claim, isNew: false };
     }
   }
 }
@@ -341,8 +342,13 @@ async function opStart(request) {
   const repo = request.repo && !request.parent ? repoRoot(request.repo) : null;
   const fresh = path.join(jobsRoot(), `new-${request.id}`);
   fs.mkdirSync(fresh, { mode: 0o700 });
-  writeJson(path.join(fresh, 'starting.json'), { ...me(), repo });
-  fs.renameSync(fresh, dir);
+  try {
+    writeJson(path.join(fresh, 'starting.json'), { ...me(), repo });
+    fs.renameSync(fresh, dir);
+  } catch (err) {
+    fs.rmSync(fresh, { recursive: true, force: true });
+    throw err;
+  }
   const job = { id: request.id, write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
   let continued = false;
   try {
@@ -496,7 +502,7 @@ function isLeaf(folder, name) {
   const file = path.join(folder, name);
   try {
     for (let dir = path.dirname(file); dir.length > folder.length; dir = path.dirname(dir)) {
-      if (fs.lstatSync(dir).isSymbolicLink()) {
+      if (fs.lstatSync(dir).isSymbolicLink() || fs.existsSync(path.join(dir, '.git'))) {
         return false;
       }
     }
@@ -558,7 +564,7 @@ function watchedGit(job, dir, env, stopReason) {
     });
     child.on('close', (code) => {
       clearInterval(timer);
-      if (code !== 0) {
+      if (problem || code !== 0) {
         reject(problem || new Error(`git ${args[0]} failed: ${errors.trim()}`));
       } else {
         resolve(Buffer.concat(chunks));

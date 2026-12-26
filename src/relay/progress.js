@@ -47,7 +47,7 @@ export function openProgress(jobsDir, { id, sentAt }) {
     gap = '';
   });
   const accepted = () => {
-    if (!seen.started) {
+    if (!seen.started && fs.existsSync(path.join(jobsDir, `${id}.json`))) {
       append({ phase: 'accepted', at: Date.parse(sentAt) }, 'a');
       seen.started = true;
     }

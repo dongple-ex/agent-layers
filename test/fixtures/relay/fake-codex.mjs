@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
 if (!process.env.FAKE_SSH_STATE) {
@@ -33,6 +34,10 @@ for (const [, file, text] of prompt.matchAll(/^write (\S+) (.*)$/gm)) {
 }
 for (const [, file, base64] of prompt.matchAll(/^bytes (\S+) (\S+)$/gm)) {
   fs.writeFileSync(file, Buffer.from(base64, 'base64'));
+}
+for (const [, dir] of prompt.matchAll(/^repo (\S+)$/gm)) {
+  execFileSync('git', ['init', '-q', dir]);
+  execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'inner', '--allow-empty']);
 }
 if (/^work$/m.test(prompt)) {
   const command = (id, text, exitCode) => ({ id, type: 'command_execution', command: `/bin/sh -lc "${text}"`, aggregated_output: '', exit_code: exitCode, status: exitCode === null ? 'in_progress' : exitCode === 0 ? 'completed' : 'failed' });
