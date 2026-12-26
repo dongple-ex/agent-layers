@@ -301,6 +301,73 @@ test('relay: a start that fails early leaves no folder, and a send that ended is
   assert.equal(JSON.parse(read(records, name)).senderPid, undefined);
 });
 
+test('relay: a file sent by earlier jobs of 0.1.13, deleted, made again and ignored stays in the patch', (t) => {
+  const env = added(t);
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'write new.txt one\n' }).view;
+  const second = env.send(['--continue', first.id, '--write'], { input: 'delete new.txt\n' }).view;
+  fs.rmSync(path.join(env.jobs, first.id, 'sent.json'));
+  const third = env.send(['--continue', second.id, '--write'], { input: 'write new.txt again\nwrite .gitignore new.txt\n' }).view;
+  assert.match(env.cli(['patch', third.id]).stdout, /\+again/);
+});
+
+test('relay: when only the changes of the last job are too large, the whole patch is kept', (t) => {
+  const env = added(t);
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'fill one.txt x\n' }).view;
+  assert.equal(first.patchError, undefined);
+  const second = env.send(['--continue', first.id, '--write'], { input: 'delete one.txt\nfill two.txt y\n' }).view;
+  assert.equal(second.patchError, undefined);
+  assert.ok(second.patchBytes > 11000000);
+  const last = env.cli(['patch', second.id, '--last']);
+  assert.equal(last.code, 1);
+  assert.match(last.stderr, /larger than 20 MB/);
+  const third = env.send(['--continue', second.id, '--write'], { input: 'write a.txt three\n' }).view;
+  assert.match(env.cli(['patch', third.id, '--last']).stdout, /\+three/);
+});
+
+test('relay: a patch that could not be stored whole is never handed out', (t) => {
+  const env = added(t);
+  const { view } = env.send(['--repo', 'repo', '--write'], { input: 'write a.txt three\nwrite b.txt four\n', env: { NODE_OPTIONS: FAULTS, FAKE_FAULTS: 'disk-full-patch' } });
+  assert.match(view.patchError, /disk full/);
+  const patch = env.cli(['patch', view.id]);
+  assert.equal(patch.code, 1);
+  assert.equal(patch.stdout, '');
+});
+
+test('relay: names that are not UTF-8 do not send an ignored file', { skip: process.platform !== 'linux' && 'such names need Linux' }, (t) => {
+  const env = added(t);
+  const first = env.send(['--repo', 'repo', '--write'], { input: 'raw ff2e78\n' }).view;
+  const second = env.send(['--continue', first.id, '--write'], { input: 'write .gitignore *.x\nraw efbfbd2e78\n' }).view;
+  assert.equal(second.patchError, undefined);
+  const { stdout } = env.cli(['patch', second.id]);
+  assert.match(stdout, /b\/\\377\.x/);
+  assert.doesNotMatch(stdout, /\\357\\277\\275/);
+});
+
+test('relay: a job forgotten while it was being sent does not come back', (t) => {
+  const env = added(t);
+  assert.equal(env.send([], { input: 'x', mode: 'forget-while-starting' }).view.state, 'done');
+  assert.deepEqual(fs.readdirSync(path.join(relayHome(env), 'jobs')), []);
+});
+
+test('relay clean: empty lock files and a start folder left by a crash do not block a job', (t) => {
+  const env = added(t);
+  const { view } = env.send([], { input: 'x' });
+  const dir = path.join(env.jobs, view.id);
+  for (const name of ['continued-by.json', 'cleaning-1.json']) {
+    fs.writeFileSync(path.join(dir, name), '');
+  }
+  const shown = env.cli(['result', view.id]);
+  assert.equal(shown.code, 0, shown.stderr);
+  const cleaned = env.cli(['clean', view.id]);
+  assert.equal(cleaned.code, 0, cleaned.stderr);
+  const next = env.send([], { input: 'x' }).view;
+  fs.rmSync(path.join(env.jobs, next.id), { recursive: true });
+  fs.mkdirSync(path.join(env.jobs, `new-${next.id}`));
+  fs.writeFileSync(path.join(env.jobs, `new-${next.id}`, 'starting.json'), JSON.stringify(DEAD));
+  assert.equal(env.cli(['clean', next.id]).code, 0);
+  assert.deepEqual(fs.readdirSync(env.jobs), []);
+});
+
 test('relay clean: a start that died halfway leaves nothing in the repository', (t) => {
   const env = added(t);
   const { view } = env.send(['--repo', 'repo', '--write'], { input: 'x' });

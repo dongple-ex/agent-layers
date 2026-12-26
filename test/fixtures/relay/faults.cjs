@@ -38,6 +38,15 @@ if (faults.has('disk-full')) {
     return writeFileSync(file, data, options);
   };
 }
+if (faults.has('disk-full-patch')) {
+  fs.writeFileSync = (file, data, options) => {
+    if (String(file).includes('all.patch')) {
+      writeFileSync(file, data.subarray(0, data.length / 2), options);
+      throw Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' });
+    }
+    return writeFileSync(file, data, options);
+  };
+}
 if (faults.has('no-rename')) {
   fs.renameSync = (from, to) => {
     if (path.basename(from).startsWith('new-')) {

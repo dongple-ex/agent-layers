@@ -40,7 +40,8 @@ function jobDir(id) {
 
 function readJson(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    const text = fs.readFileSync(file, 'utf8');
+    return text === '' ? null : JSON.parse(text);
   } catch (err) {
     if (err.code === 'ENOENT') {
       return null;
@@ -49,9 +50,17 @@ function readJson(file) {
   }
 }
 
-function writeJson(file, value) {
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2), { mode: 0o600 });
+function writeWhole(file, data) {
+  fs.writeFileSync(`${file}.tmp`, data, { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
+}
+
+function writeJson(file, value) {
+  writeWhole(file, JSON.stringify(value, null, 2));
+}
+
+function isEmptyFile(file) {
+  return fs.statSync(file, { throwIfNoEntry: false })?.size === 0;
 }
 
 function git(cwd, args, { env, allowFailure = false } = {}) {
@@ -242,7 +251,7 @@ function claimChain(id) {
       return { chain, claim, isNew: true };
     }
     const next = readJson(claim);
-    if (next && (!next.id || !fs.existsSync(jobDir(next.id)))) {
+    if (next ? !next.id || !fs.existsSync(jobDir(next.id)) : isEmptyFile(claim)) {
       writeJson(claim, { cleaning: true });
       return { chain, claim, isNew: false };
     }
@@ -468,6 +477,10 @@ async function opCancel(request) {
 }
 
 function opClean(request) {
+  const fresh = path.join(jobsRoot(), `new-${request.id}`);
+  if (fs.existsSync(fresh) && !isOwnerAlive(fresh, 'starting.json')) {
+    fs.rmSync(fresh, { recursive: true, force: true });
+  }
   if (!fs.existsSync(jobDir(request.id))) {
     fail('not_found', `no job ${request.id} on this machine`);
   }
@@ -595,9 +608,16 @@ async function savePatches(job, dir, stopReason) {
     const previous = known ? job.previousTree : job.base;
     await step(['read-tree', previous]);
     await step(['add', '-A']);
-    const changedSinceBase = async (to) => (await step(['diff', '--name-only', '-z', '--no-renames', job.base, to])).toString('utf8').split('\0').filter(Boolean);
+    const changedSinceBase = async (to) => (await step(['diff', '--name-only', '-z', '--no-renames', job.base, to])).toString('utf8').split('\0').filter((name) => name && !name.includes('\ufffd'));
     const sentFile = path.join(path.dirname(job.folder), 'sent.json');
-    const sent = new Set([...(readJson(sentFile) || []), ...await changedSinceBase(previous)]);
+    const stored = readJson(sentFile);
+    const sent = new Set([...(stored || []), ...await changedSinceBase(previous)]);
+    for (const id of stored ? [] : chainOf(job.id)) {
+      const earlier = readJson(path.join(jobDir(id), 'result.json'))?.tree;
+      if (earlier && await hasTree(earlier)) {
+        (await changedSinceBase(earlier)).forEach((name) => sent.add(name));
+      }
+    }
     const madeAgain = [...sent].filter((name) => isLeaf(job.folder, name));
     if (madeAgain.length > 0) {
       await step(['--literal-pathspecs', 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], madeAgain.join('\0'));
@@ -605,18 +625,29 @@ async function savePatches(job, dir, stopReason) {
     const tree = (await step(['write-tree'])).toString('utf8').trim();
     const diff = (from) => step(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', from, tree]);
     const all = await diff(job.base);
-    const last = job.previousTree && !known ? null : await diff(previous);
+    let last = null;
+    let lastPatchError = 'git no longer has what the earlier job collected, so its changes cannot be left out. Run relay patch without --last';
+    if (known || !job.previousTree) {
+      try {
+        last = await diff(previous);
+      } catch (err) {
+        if (err.relayCode !== 'too_large') {
+          throw err;
+        }
+        lastPatchError = err.message;
+      }
+    }
     const names = await changedSinceBase(tree);
     const late = stopReason();
     if (late) {
       throw Object.assign(new Error(late), { relayCode: 'stopped' });
     }
     writeJson(sentFile, [...new Set([...sent, ...names])]);
-    fs.writeFileSync(path.join(dir, 'all.patch'), all, { mode: 0o600 });
+    writeWhole(path.join(dir, 'all.patch'), all);
     if (last === null) {
-      return { tree, patchBytes: all.length, lastPatchError: 'git no longer has what the earlier job collected, so its changes cannot be left out. Run relay patch without --last' };
+      return { tree, patchBytes: all.length, lastPatchError };
     }
-    fs.writeFileSync(path.join(dir, 'last.patch'), last, { mode: 0o600 });
+    writeWhole(path.join(dir, 'last.patch'), last);
     return { tree, patchBytes: all.length };
   } finally {
     fs.rmSync(env.GIT_INDEX_FILE, { force: true });
