@@ -38,9 +38,10 @@ function jobDir(id) {
   return path.join(jobsRoot(), id);
 }
 
-function readJson(file) {
+function readJson(file, { emptyIsNull = false } = {}) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    const text = fs.readFileSync(file, 'utf8');
+    return emptyIsNull && text === '' ? null : JSON.parse(text);
   } catch (err) {
     if (err.code === 'ENOENT') {
       return null;
@@ -49,9 +50,21 @@ function readJson(file) {
   }
 }
 
-function writeJson(file, value) {
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2), { mode: 0o600 });
+function writeWhole(file, data) {
+  fs.writeFileSync(`${file}.tmp`, data, { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
+}
+
+function writeJson(file, value) {
+  writeWhole(file, JSON.stringify(value, null, 2));
+}
+
+function isEmptyFile(file) {
+  return fs.statSync(file, { throwIfNoEntry: false })?.size === 0;
+}
+
+function readLock(file) {
+  return readJson(file, { emptyIsNull: true });
 }
 
 function git(cwd, args, { env, allowFailure = false } = {}) {
@@ -139,20 +152,31 @@ function me() {
 }
 
 function isOwnerAlive(dir, name) {
-  const owner = readJson(path.join(dir, name));
+  const owner = readLock(path.join(dir, name));
   return Boolean(owner) && isAlive(owner);
 }
 
 function createDirectly(file, value) {
+  let fd;
   try {
-    fs.writeFileSync(file, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
-    return true;
+    fd = fs.openSync(file, 'wx', 0o600);
   } catch (err) {
     if (err.code === 'EEXIST') {
       return false;
     }
     throw err;
   }
+  try {
+    try {
+      fs.writeFileSync(fd, JSON.stringify(value));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    throw err;
+  }
+  return true;
 }
 
 function createJson(file, value) {
@@ -180,7 +204,7 @@ function jobState(id) {
   if (!job) {
     fail('not_found', `no job ${id} on this machine`);
   }
-  const base = { id, session: job.session || null, write: job.write, folder: job.folder, continuedBy: readJson(path.join(dir, 'continued-by.json'))?.id || null };
+  const base = { id, session: job.session || null, write: job.write, folder: job.folder, continuedBy: readLock(path.join(dir, 'continued-by.json'))?.id || null };
   const result = readJson(path.join(dir, 'result.json'));
   if (result) {
     return { ...base, ...result };
@@ -199,7 +223,7 @@ function chainOf(id) {
     root = parent;
   }
   const chain = [];
-  for (let next = root; next && fs.existsSync(jobDir(next)); next = readJson(path.join(jobDir(next), 'continued-by.json'))?.id) {
+  for (let next = root; next && fs.existsSync(jobDir(next)); next = readLock(path.join(jobDir(next), 'continued-by.json'))?.id) {
     chain.push(next);
   }
   return chain;
@@ -240,10 +264,10 @@ function claimChain(id) {
     if (createJson(claim, { cleaning: true })) {
       return { chain, claim, isNew: true };
     }
-    const next = readJson(claim);
-    if (next && (!next.id || !fs.existsSync(jobDir(next.id)))) {
+    const next = readLock(claim);
+    if (next ? !next.id || !fs.existsSync(jobDir(next.id)) : isEmptyFile(claim)) {
       writeJson(claim, { cleaning: true });
-      return { chain, claim, isNew: Boolean(next.id) };
+      return { chain, claim, isNew: false };
     }
   }
 }
@@ -341,8 +365,13 @@ async function opStart(request) {
   const repo = request.repo && !request.parent ? repoRoot(request.repo) : null;
   const fresh = path.join(jobsRoot(), `new-${request.id}`);
   fs.mkdirSync(fresh, { mode: 0o700 });
-  writeJson(path.join(fresh, 'starting.json'), { ...me(), repo });
-  fs.renameSync(fresh, dir);
+  try {
+    writeJson(path.join(fresh, 'starting.json'), { ...me(), repo });
+    fs.renameSync(fresh, dir);
+  } catch (err) {
+    fs.rmSync(fresh, { recursive: true, force: true });
+    throw err;
+  }
   const job = { id: request.id, write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
   let continued = false;
   try {
@@ -462,6 +491,10 @@ async function opCancel(request) {
 }
 
 function opClean(request) {
+  const fresh = path.join(jobsRoot(), `new-${request.id}`);
+  if (fs.existsSync(fresh) && !isOwnerAlive(fresh, 'starting.json')) {
+    fs.rmSync(fresh, { recursive: true, force: true });
+  }
   if (!fs.existsSync(jobDir(request.id))) {
     fail('not_found', `no job ${request.id} on this machine`);
   }
@@ -507,6 +540,21 @@ function isLeaf(folder, name) {
     }
     throw err;
   }
+}
+
+function foldersWithGit(folder, names) {
+  const parents = new Set();
+  for (const name of names) {
+    for (let dir = path.posix.dirname(name); dir !== '.'; dir = path.posix.dirname(dir)) {
+      parents.add(dir);
+    }
+  }
+  return [...parents].filter((dir) => fs.existsSync(path.join(folder, dir, '.git')));
+}
+
+function splitNames(out) {
+  const raw = out.toString('latin1').split('\0').filter(Boolean).map((name) => Buffer.from(name, 'latin1'));
+  return raw.filter((name) => Buffer.from(name.toString('utf8')).equals(name)).map((name) => name.toString('utf8'));
 }
 
 function watchedGit(job, dir, env, stopReason) {
@@ -558,7 +606,7 @@ function watchedGit(job, dir, env, stopReason) {
     });
     child.on('close', (code) => {
       clearInterval(timer);
-      if (code !== 0) {
+      if (problem || code !== 0) {
         reject(problem || new Error(`git ${args[0]} failed: ${errors.trim()}`));
       } else {
         resolve(Buffer.concat(chunks));
@@ -589,28 +637,49 @@ async function savePatches(job, dir, stopReason) {
     const previous = known ? job.previousTree : job.base;
     await step(['read-tree', previous]);
     await step(['add', '-A']);
-    const changedSinceBase = async (to) => (await step(['diff', '--name-only', '-z', '--no-renames', job.base, to])).toString('utf8').split('\0').filter(Boolean);
+    const changedSinceBase = async (to) => splitNames(await step(['diff', '--name-only', '-z', '--no-renames', job.base, to]));
     const sentFile = path.join(path.dirname(job.folder), 'sent.json');
-    const sent = new Set([...(readJson(sentFile) || []), ...await changedSinceBase(previous)]);
-    const madeAgain = [...sent].filter((name) => isLeaf(job.folder, name));
+    const stored = readJson(sentFile);
+    const sent = new Set([...(stored || []), ...await changedSinceBase(previous)]);
+    for (const id of stored ? [] : chainOf(job.id)) {
+      const earlier = readJson(path.join(jobDir(id), 'result.json'))?.tree;
+      if (earlier && await hasTree(earlier)) {
+        (await changedSinceBase(earlier)).forEach((name) => sent.add(name));
+      }
+    }
+    const suspects = foldersWithGit(job.folder, sent);
+    const staged = suspects.length > 0 ? splitNames(await step(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...suspects])) : [];
+    const repositories = staged.filter((row) => row.startsWith('160000 ')).map((row) => `${row.slice(row.indexOf('\t') + 1)}/`);
+    const madeAgain = [...sent].filter((name) => isLeaf(job.folder, name) && !repositories.some((dir) => name.startsWith(dir)));
     if (madeAgain.length > 0) {
       await step(['--literal-pathspecs', 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], madeAgain.join('\0'));
     }
     const tree = (await step(['write-tree'])).toString('utf8').trim();
     const diff = (from) => step(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', from, tree]);
     const all = await diff(job.base);
-    const last = job.previousTree && !known ? null : await diff(previous);
+    let last = null;
+    let lastPatchError = 'git no longer has what the earlier job collected, so its changes cannot be left out. Run relay patch without --last';
+    if (known || !job.previousTree) {
+      try {
+        last = await diff(previous);
+      } catch (err) {
+        if (err.relayCode !== 'too_large') {
+          throw err;
+        }
+        lastPatchError = err.message;
+      }
+    }
     const names = await changedSinceBase(tree);
     const late = stopReason();
     if (late) {
       throw Object.assign(new Error(late), { relayCode: 'stopped' });
     }
     writeJson(sentFile, [...new Set([...sent, ...names])]);
-    fs.writeFileSync(path.join(dir, 'all.patch'), all, { mode: 0o600 });
+    writeWhole(path.join(dir, 'all.patch'), all);
     if (last === null) {
-      return { tree, patchBytes: all.length, lastPatchError: 'git no longer has what the earlier job collected, so its changes cannot be left out. Run relay patch without --last' };
+      return { tree, patchBytes: all.length, lastPatchError };
     }
-    fs.writeFileSync(path.join(dir, 'last.patch'), last, { mode: 0o600 });
+    writeWhole(path.join(dir, 'last.patch'), last);
     return { tree, patchBytes: all.length };
   } finally {
     fs.rmSync(env.GIT_INDEX_FILE, { force: true });

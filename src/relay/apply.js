@@ -142,7 +142,7 @@ function putAllBack(saved) {
   const isFirst = (entry) => ['none', 'dir'].includes(entry.before.kind);
   saved.filter(isFirst).forEach((entry) => attempt(entry.name, () => putBack(entry)));
   const newDirs = [...new Set(saved.flatMap((entry) => entry.newDirs))].sort((a, b) => b.length - a.length);
-  for (const dir of newDirs.filter(isFolder)) {
+  for (const dir of newDirs.filter((name) => isFolder(name) && !isBehindLink(saved[0].repo, name))) {
     attempt(dir, () => {
       if (fs.readdirSync(dir).length === 0) {
         fs.rmdirSync(dir);

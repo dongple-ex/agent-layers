@@ -37,6 +37,10 @@ if (mode === 'broken-start' && isStart) {
 }
 const env = { ...process.env, HOME: process.env.FAKE_REMOTE_HOME, USERPROFILE: process.env.FAKE_REMOTE_HOME };
 const r = spawnSync(process.execPath, ['--input-type=module', '-'], { input, env, cwd: env.HOME, stdio: ['pipe', mode === 'live' ? 'inherit' : 'pipe', 'pipe'] });
+if (mode === 'forget-while-starting' && isStart) {
+  fs.rmSync(path.join(state, '..', 'home', '.agent-layers', 'relay', 'jobs'), { recursive: true });
+  fs.mkdirSync(path.join(state, '..', 'home', '.agent-layers', 'relay', 'jobs'));
+}
 if (mode === 'drop-start-reply' && isStart) {
   process.stderr.write('client_loop: send disconnect: Connection reset\n');
   process.exit(255);
