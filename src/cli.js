@@ -843,13 +843,13 @@ async function cmdSecrets(ctx, flags, positional) {
     const wanted = hasSource(ctx) ? collectSecretNames(ctx, loadManifest(ctx.sourceDir)) : [];
     const have = getSecrets(ctx, wanted);
     const stored = listSecrets(ctx) || [];
-    const rows = [...new Set([...wanted, ...stored])].sort().map((n) => [n, wanted.includes(n) ? 'referenced' : 'unused', have[n] !== undefined || stored.includes(n) ? c.green('set') : c.red('missing')]);
+    const rows = [...new Set([...wanted, ...stored])].sort().map((n) => [n, wanted.includes(n) ? 'referenced' : 'unused', Object.hasOwn(have, n) || stored.includes(n) ? c.green('set') : c.red('missing')]);
     if (!rows.length) {
       info('No secrets referenced or stored.');
       return 0;
     }
     table(rows, ['secret', 'use', 'value']);
-    const missing = wanted.filter((n) => have[n] === undefined);
+    const missing = wanted.filter((n) => !Object.hasOwn(have, n));
     if (missing.length) {
       info(`\nSet the missing ones with: ${missing.map((n) => `agent-layers secrets set ${n}`).join(' ; ')}`);
       return sub === 'check' ? 1 : 0;
@@ -886,7 +886,7 @@ function cmdExec(ctx, flags, rest) {
     }
   }
   const values = getSecrets(ctx, [...names]);
-  const missing = [...names].filter((n) => values[n] === undefined);
+  const missing = [...names].filter((n) => !Object.hasOwn(values, n));
   if (missing.length) {
     process.stderr.write(`agent-layers exec: missing secret(s): ${missing.join(', ')}. Run "agent-layers secrets set <name>".\n`);
     return 1;

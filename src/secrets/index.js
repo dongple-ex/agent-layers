@@ -121,12 +121,13 @@ const fileBackend = {
     return r ? parseJsonc(r.text) : {};
   },
   get(ctx, name) {
-    const v = this.read(ctx)[name];
+    const all = this.read(ctx);
+    const v = Object.hasOwn(all, name) ? all[name] : undefined;
     return v === undefined ? null : v;
   },
   getMany(ctx, names) {
     const all = this.read(ctx);
-    return Object.fromEntries(names.filter((n) => all[n] !== undefined).map((n) => [n, all[n]]));
+    return Object.fromEntries(names.filter((n) => Object.hasOwn(all, n)).map((n) => [n, all[n]]));
   },
   set(ctx, name, value) {
     const all = this.read(ctx);
@@ -140,7 +141,7 @@ const fileBackend = {
   },
   delete(ctx, name) {
     const all = this.read(ctx);
-    const had = name in all;
+    const had = Object.hasOwn(all, name);
     delete all[name];
     this.write(ctx, all);
     return had;
@@ -154,7 +155,7 @@ const onePassword = {
   id: '1password',
   available: () => Boolean(which('op')),
   get(ctx, name) {
-    const ref = ctx.config.secrets?.map?.[name] || ctx.manifestOptions?.secrets?.map?.[name];
+    const ref = mappedRef(ctx, name);
     if (!ref) {
       return null;
     }
@@ -180,7 +181,7 @@ const BACKENDS = { keychain, file: fileBackend, '1password': onePassword };
 export function backendFor(ctx) {
   const wanted = ctx.config.secrets?.backend || ctx.manifestOptions?.secrets?.backend || 'auto';
   if (wanted !== 'auto') {
-    const b = BACKENDS[wanted];
+    const b = Object.hasOwn(BACKENDS, wanted) ? BACKENDS[wanted] : undefined;
     if (!b) {
       throw new Error(`unknown secrets backend "${wanted}" (use keychain, 1password or file)`);
     }
@@ -197,13 +198,25 @@ function envOverride(ctx, name) {
   return ctx.env[key] !== undefined ? ctx.env[key] : null;
 }
 
+function mappedRef(ctx, name) {
+  const configMap = ctx.config.secrets?.map;
+  if (configMap && Object.hasOwn(configMap, name) && configMap[name]) {
+    return configMap[name];
+  }
+  const manifestMap = ctx.manifestOptions?.secrets?.map;
+  if (manifestMap && Object.hasOwn(manifestMap, name)) {
+    return manifestMap[name];
+  }
+  return undefined;
+}
+
 export function getSecret(ctx, name) {
   validateName(name);
   const fromEnv = envOverride(ctx, name);
   if (fromEnv !== null) {
     return fromEnv;
   }
-  const mapped = ctx.config.secrets?.map?.[name] || ctx.manifestOptions?.secrets?.map?.[name];
+  const mapped = mappedRef(ctx, name);
   if (mapped && String(mapped).startsWith('op://')) {
     return onePassword.get(ctx, name);
   }
@@ -216,7 +229,7 @@ export function getSecrets(ctx, names) {
   for (const n of names) {
     validateName(n);
     const fromEnv = envOverride(ctx, n);
-    const mapped = ctx.config.secrets?.map?.[n] || ctx.manifestOptions?.secrets?.map?.[n];
+    const mapped = mappedRef(ctx, n);
     if (fromEnv !== null) {
       out[n] = fromEnv;
     } else if (mapped && String(mapped).startsWith('op://')) {

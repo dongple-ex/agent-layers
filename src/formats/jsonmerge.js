@@ -22,7 +22,7 @@ export function valueHash(v) {
 export function getAt(obj, path) {
   let cur = obj;
   for (const p of path) {
-    if (!isPlainObject(cur) || !(p in cur)) {
+    if (!isPlainObject(cur) || !Object.hasOwn(cur, p)) {
       return undefined;
     }
     cur = cur[p];
@@ -47,14 +47,14 @@ export function deleteAt(obj, path, { prune = true } = {}) {
   const parents = [];
   let cur = obj;
   for (let i = 0; i < path.length - 1; i += 1) {
-    if (!isPlainObject(cur[path[i]])) {
+    if (!Object.hasOwn(cur, path[i]) || !isPlainObject(cur[path[i]])) {
       return false;
     }
     parents.push([cur, path[i]]);
     cur = cur[path[i]];
   }
   const last = path[path.length - 1];
-  if (!(last in cur)) {
+  if (!Object.hasOwn(cur, last)) {
     return false;
   }
   delete cur[last];
@@ -104,7 +104,7 @@ export function forgetEntryFor(forget, p) {
 function blockingAncestor(obj, path) {
   let cur = obj;
   for (let i = 0; i < path.length - 1; i += 1) {
-    if (!isPlainObject(cur) || !(path[i] in cur)) {
+    if (!isPlainObject(cur) || !Object.hasOwn(cur, path[i])) {
       return null;
     }
     cur = cur[path[i]];
