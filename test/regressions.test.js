@@ -565,6 +565,42 @@ test('doctor finds plaintext secrets in project .codex/config.toml and inside JS
   assert.doesNotMatch(checks[0].msg, /SVC_MODE|plain-secret-123|nested-secret-789/);
 });
 
+test('doctor checks the Antigravity and Copilot project MCP files that agent-layers writes', async () => {
+  const { projectSecretChecks } = await import('../src/doctor.js');
+  const sb = sandbox();
+  const root = path.join(sb.root, 'proj');
+  const server = { mcpServers: { svc: { command: 'node', env: { SVC_TOKEN: 'plain-secret-123' } } } };
+  write(path.join(root, '.agents', 'mcp_config.json'), JSON.stringify(server));
+  write(path.join(root, '.github', 'mcp.json'), JSON.stringify(server));
+  const checks = projectSecretChecks(root);
+  assert.equal(checks.length, 2);
+  assert.ok(checks.some((c) => /\.agents[\\/]mcp_config\.json/.test(c.msg)));
+  assert.ok(checks.some((c) => /\.github[\\/]mcp\.json/.test(c.msg)));
+  assert.ok(checks.every((c) => c.level === 'error' && /mcpServers\.svc\.env\.SVC_TOKEN/.test(c.msg)));
+  assert.ok(checks.every((c) => !/plain-secret-123/.test(c.msg)));
+});
+
+test('doctor finds a secret given as the argument after --password, --token or --secret', async () => {
+  const { projectSecretChecks } = await import('../src/doctor.js');
+  const sb = sandbox();
+  const root = path.join(sb.root, 'proj');
+  const args = ['--user', 'admin', '--password', 'plain-secret-123', '-token', 'plain-secret-456', '--secret', '${SVC_SECRET}', '--token', '@@secret:svc/token@@', '--password', '--verbose', '--token-file', 'C:/keys/token.txt'];
+  write(path.join(root, '.mcp.json'), JSON.stringify({ mcpServers: { svc: { command: 'node', args } } }));
+  const checks = projectSecretChecks(root);
+  assert.equal(checks.length, 1);
+  assert.match(checks[0].msg, /mcpServers\.svc\.args\[3\], mcpServers\.svc\.args\[5\]; /);
+  assert.doesNotMatch(checks[0].msg, /plain-secret-123|plain-secret-456/);
+});
+
+test('doctor checks ~/.gemini/config/mcp_config.json outside a git repository', () => {
+  const sb = sandbox();
+  write(path.join(sb.home, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { svc: { command: 'node', env: { SVC_TOKEN: 'plain-secret-123' } } } }));
+  const r = cli(sb, ['doctor', '--fast'], { cwd: sb.root });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /warn antigravity: ~\/\.gemini\/config\/mcp_config\.json has possible plaintext secrets at mcpServers\.svc\.env\.SVC_TOKEN/);
+  assert.doesNotMatch(r.out, /plain-secret-123/);
+});
+
 const FAKE_NPM = `
 import fs from 'node:fs';
 fs.appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');

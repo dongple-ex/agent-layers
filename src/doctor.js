@@ -14,7 +14,7 @@ import { backendFor } from './secrets/index.js';
 import { findRepoRoot } from './project.js';
 import { SECRET_KEY, REFERENCE } from './util/redact.js';
 
-const PROJECT_CONFIGS = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json', '.codex/config.toml', '.kimi-code/mcp.json', '.grok/config.toml'];
+const PROJECT_CONFIGS = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json', '.codex/config.toml', '.kimi-code/mcp.json', '.grok/config.toml', '.agents/mcp_config.json', '.github/mcp.json'];
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 
@@ -74,6 +74,10 @@ function plaintextSecrets(obj, prefix = '') {
         }
         if (typeof x === 'string' && /^--?(password|token|secret)=.+/i.test(x)) {
           hits.push(`${p}[${i}]`);
+        }
+        const next = v[i + 1];
+        if (typeof x === 'string' && /^--?(password|token|secret)$/i.test(x) && typeof next === 'string' && next && !next.startsWith('-') && !REFERENCE.test(next)) {
+          hits.push(`${p}[${i + 1}]`);
         }
       });
     } else {
@@ -285,16 +289,16 @@ export function runDoctor(ctx) {
       add('warn', `${root}: CLAUDE.md has its own content and AGENTS.md exists; Copilot CLI, Cursor CLI, Devin and Factory read both files`);
     }
     report.checks.push(...projectSecretChecks(root));
-    const ag2 = readText(path.join(ctx.paths.geminiHome, 'config', 'mcp_config.json'));
-    if (ag2) {
-      try {
-        const hits = plaintextSecrets(parseJsonc(ag2.text));
-        if (hits.length) {
-          add('warn', `antigravity: ~/.gemini/config/mcp_config.json has possible plaintext secrets at ${hits.join(', ')}`);
-        }
-      } catch {
-        add('warn', 'antigravity: ~/.gemini/config/mcp_config.json does not parse');
+  }
+  const ag2 = readText(path.join(ctx.paths.geminiHome, 'config', 'mcp_config.json'));
+  if (ag2) {
+    try {
+      const hits = plaintextSecrets(parseJsonc(ag2.text));
+      if (hits.length) {
+        add('warn', `antigravity: ~/.gemini/config/mcp_config.json has possible plaintext secrets at ${hits.join(', ')}`);
       }
+    } catch {
+      add('warn', 'antigravity: ~/.gemini/config/mcp_config.json does not parse');
     }
   }
 
