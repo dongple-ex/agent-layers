@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
+if (!process.env.FAKE_SSH_STATE) {
+  process.exit(0);
+}
 if (args[0] === '--version') {
   process.stdout.write('0.0.0-fake\n');
   process.exit(0);
