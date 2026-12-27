@@ -1361,11 +1361,11 @@ Workflow (preview: runs the AI CLI named in the policy file; stop a run with Ctr
                                        without --private; --once prints one view and exits;
                                        --open shows it in a new window (Windows)
 
-Relay (preview: hand a prompt to Codex on another PC over SSH and get the answer back; no git push or pull)
-  relay add <name> --host <user@address> [--port <n>] [--key <file>] [--node <path>] [--codex <path>]
+Relay (preview: hand a prompt to an AI agent on another PC over SSH and get the answer back; no git push or pull)
+  relay add <name> --host <user@address> [--port <n>] [--key <file>] [--node <path>] [--agents <id>=<path>,...]
                                        create a key, print the line to register it, then check the PC
-  relay send <name> [<prompt>] [--prompt-file <file>] [--model <m>] [--max-minutes <n>] [--no-wait] [--json]
-                                       wait for the answer; --no-wait prints the job id instead
+  relay send <name> [<prompt>] [--agent <id>] [--prompt-file <file>] [--model <m>] [--max-minutes <n>] [--no-wait] [--json]
+                                       wait for the answer; --no-wait prints the job id instead. Codex does it without --agent
        --repo <remote repo> [--write]  work on your last commit in a separate worktree; read-only without --write
        --dir <remote folder>           read a folder that needs no matching commit
        --continue <job> [--write]      go on with the same conversation and worktree

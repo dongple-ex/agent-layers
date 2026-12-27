@@ -240,16 +240,18 @@ v1 정책과 기존 v1 기록의 명령·해시·보고 계약은 유지합니�
 
 ## relay (preview)
 
-`agent-layers relay`는 다른 PC의 Codex에게 SSH로 프롬프트를 보내고 답변과 코드 변경을 받아 옵니다. 주고받을 때마다 내용을 복사하거나 push, pull을 하지 않아도 됩니다. 받는 PC에는 SSH 서버, git, Node.js 18.17 이상, 로그인한 Codex만 있으면 됩니다.
+`agent-layers relay`는 다른 PC의 AI에게 SSH로 프롬프트를 보내고 답변과 코드 변경을 받아 옵니다. 주고받을 때마다 내용을 복사하거나 push, pull을 하지 않아도 됩니다. 명령을 실행할 수 있는 AI 도구라면 무엇이든 보낼 수 있고, 사람이 직접 보내도 됩니다. 받는 쪽은 agent-layers가 지원하는 AI 가운데 답변용 명령이 없는 Zed를 뺀 모두가 가능합니다. 받는 PC에는 SSH 서버, git, Node.js 18.17 이상, 로그인한 AI가 있어야 하고, Codex가 아닌 AI에게 맡기려면 Linux와 bubblewrap도 필요합니다.
 
 ```sh
 agent-layers relay add linux --host <계정>@<주소>   # 받는 PC에 붙여 넣을 한 줄을 출력합니다. 붙여 넣은 뒤 다시 실행합니다
 agent-layers relay send linux "설치된 Node 버전을 알려줘"
-agent-layers relay send linux --repo work/my-repo --write "Linux에서 실패하는 테스트를 고쳐줘"
+agent-layers relay send linux --agent claude --repo work/my-repo --write "Linux에서 실패하는 테스트를 고쳐줘"
 agent-layers relay patch <작업 번호> --apply
 ```
 
-기본은 읽기 전용이고, `--write`를 붙이면 별도 worktree에서만 수정합니다. relay 키로 받는 PC에서 그 계정의 모든 명령을 실행할 수 있으므로 직접 관리하는 PC에만 등록하십시오. 자세한 내용은 [가이드](docs/GUIDE.ko.md#다른-pc의-codex에게-작업-맡기기-preview)에 있습니다.
+`--agent`로 맡길 AI를 고르며, 생략하면 Codex가 맡습니다. Windows에서 Linux로 보내 실제로 확인한 AI는 Codex, Claude Code, Antigravity(`agy`), Grok Build입니다. 나머지는 공식 문서를 따라 구현했으며 받는 쪽으로 실행해 보지는 않았습니다.
+
+기본은 읽기 전용이고, `--write`를 붙이면 별도 worktree에서만 수정합니다. relay 키로 받는 PC에서 그 계정의 모든 명령을 실행할 수 있으므로 직접 관리하는 PC에만 등록하십시오. 자세한 내용은 [가이드](docs/GUIDE.ko.md#다른-pc의-ai에게-작업-맡기기-preview)에 있습니다.
 
 ## 명령
 
@@ -273,7 +275,7 @@ agent-layers relay patch <작업 번호> --apply
 | `review [--packet] [--json] [--strict]`, `review check`, `review rules` | 설정 저장소의 MD를 읽어 검사하고, AI 검토용 패킷을 만든다 ([MD 검토와 검증 룰 관리](#md-검토와-검증-룰-관리) 참고) |
 | `workflow plan / validate / run / status / resume / cancel / report` | preview 기능. 정책 파일에 적은 AI CLI로 별도 git worktree에서 목표를 작업한다 ([workflow (preview)](#workflow-preview) 참고) |
 | `board [run-id]` | preview: workflow 실행, relay 작업과 그 도구 호출을 터미널에서 봄 ([가이드](docs/GUIDE.ko.md#터미널에서-실행-보기)) |
-| `relay add / list / remove / send / result / patch / cancel / clean` | preview: 다른 PC의 Codex에게 SSH로 작업을 맡기고 답변과 코드 변경을 받음 ([relay (preview)](#relay-preview)) |
+| `relay add / list / remove / send / result / patch / cancel / clean` | preview: 다른 PC의 AI에게 SSH로 작업을 맡기고 답변과 코드 변경을 받음 ([relay (preview)](#relay-preview)) |
 | `uninstall` | 에이전트용으로 쓴 파일, 블록, 키를 지운다. 상태 파일, 백업, workflow 기록이 있는 `~/.agent-layers/`는 남고, Codex `config.toml` 같은 TOML 설정 파일의 빈 테이블 헤더도 남는다 |
 
 공통 옵션은 `--only a,b`, `--skip a,b`, `--source <dir>`, `--home <dir>`(임시 홈 폴더로 시험), `--json`, `--quiet`입니다.

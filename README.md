@@ -310,28 +310,31 @@ V1 policies and existing v1 runs keep their command, hash and report contracts. 
 
 ## Relay (preview)
 
-`agent-layers relay` hands a prompt to Codex on another PC over SSH and prints its answer, so you do
-not copy text between PCs or push and pull for every exchange. Nothing is installed on the other PC
-beyond what it already needs: an SSH server, git, Node.js 18.17 or later and a logged-in Codex.
+`agent-layers relay` hands a prompt to an AI agent on another PC over SSH and prints its answer, so you
+do not copy text between PCs or push and pull for every exchange. Any AI tool that can run a command can
+send, and so can you. Every agent agent-layers supports can receive, except Zed, which has no command for
+it. The other PC needs an SSH server, git, Node.js 18.17 or later and the agent, logged in. Agents other
+than Codex also need Linux with bubblewrap there.
 
 ```sh
 agent-layers relay add linux --host user@address   # prints one line to paste on that PC; run it again after that
 agent-layers relay send linux "Which Node version is installed?"
-agent-layers relay send linux --repo work/my-repo --write "Fix the failing test on Linux"
+agent-layers relay send linux --agent claude --repo work/my-repo --write "Fix the failing test on Linux"
 agent-layers relay patch <job> --apply             # bring the code changes into your working tree
 agent-layers relay send linux --continue <job> --write "Also cover the empty input"
 ```
 
-- A job runs in Codex's read-only sandbox. `--write` allows edits, and only in a separate worktree. Relay
-  never commits, pushes or merges for you.
+- `--agent` names who does the job; without it, Codex does. A job is read-only. `--write` allows edits, and
+  only in a separate worktree. Relay never commits, pushes or merges for you.
 - `--repo` starts from your last commit. Commits the other PC does not have are sent along.
-- While `send` or `result` waits, `agent-layers board` shows what Codex is doing on the other PC.
+- While `send` or `result` waits, `agent-layers board` shows what the agent is doing on the other PC.
 - The job keeps running when the connection drops, and the prompt is never sent twice.
 - The relay key can run any command as that user on the other PC. Register it only on PCs you own.
-- Only Codex receives jobs for now. Linux is the only receiver tested; the sender was tested on Windows.
+- Really tested from Windows to Linux: Codex, Claude Code, Antigravity (`agy`) and Grok Build. The others
+  follow their official documentation and were not run as receivers.
 
 If one PC and its built-in subagents are enough, you do not need this. See the
-[guide](docs/GUIDE.en.md#hand-work-to-codex-on-another-pc-preview).
+[guide](docs/GUIDE.en.md#hand-work-to-an-ai-on-another-pc-preview).
 
 ## Commands
 
@@ -355,7 +358,7 @@ If one PC and its built-in subagents are enough, you do not need this. See the
 | `review [--packet] [--json] [--strict]`, `review check`, `review rules` | read-only checks of the Markdown in the setup repository, and packets for an AI review (see [Markdown review](#markdown-review)) |
 | `workflow plan / validate / run / status / resume / cancel / report` | preview: work on a goal with the AI CLI named in a policy file, in a separate git worktree (see [Workflow (preview)](#workflow-preview)) |
 | `board [run-id]` | preview: watch workflow runs, relay jobs and their tool calls in the terminal (see the [guide](docs/GUIDE.en.md#watching-runs-in-the-terminal)) |
-| `relay add / list / remove / send / result / patch / cancel / clean` | preview: hand a prompt to Codex on another PC over SSH and get the answer and code changes back (see [Relay (preview)](#relay-preview)) |
+| `relay add / list / remove / send / result / patch / cancel / clean` | preview: hand a prompt to an AI agent on another PC over SSH and get the answer and code changes back (see [Relay (preview)](#relay-preview)) |
 | `uninstall` | remove the files, blocks and keys written for your agents. `~/.agent-layers/` stays (state, backups, workflow records), and so do empty table headers in TOML settings files such as Codex `config.toml` |
 
 Common options: `--only a,b`, `--skip a,b`, `--source <dir>`, `--home <dir>` (sandbox), `--json`, `--quiet`.

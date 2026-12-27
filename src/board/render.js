@@ -67,7 +67,7 @@ function headLine(lane, selected, isShort) {
   const statusStyle = STATUS_STYLE[lane.status] || 'red';
   const segments = [[selected ? '> ' : '  ', 'cyan'], [lane.kind === 'relay' ? lane.id : lane.id.slice(0, 8), selected ? 'bold' : null], ['  ', null], [pad(lane.status, 12), statusStyle]];
   if (lane.kind === 'relay') {
-    segments.push([` relay to ${lane.pc || 'another PC'}${lane.write ? ', may edit' : ''} `, 'cyan']);
+    segments.push([` relay to ${lane.agent} on ${lane.pc || 'another PC'}${lane.write ? ', may edit' : ''} `, 'cyan']);
   } else if (isShort) {
     segments.push(...STATIONS.flatMap((name) => [[LOOK[lane.stations[name].state].mini, LOOK[lane.stations[name].state].style], [' ', null]]));
   }

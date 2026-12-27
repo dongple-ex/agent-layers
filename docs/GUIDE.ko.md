@@ -664,17 +664,17 @@ workflow 명령의 종료 코드는 다른 agent-layers 명령과 뜻이 다릅�
 ---
 ---
 
-## 다른 PC의 Codex에게 작업 맡기기 (preview)
+## 다른 PC의 AI에게 작업 맡기기 (preview)
 
-`agent-layers relay`는 다른 PC에 설치된 Codex에게 SSH로 프롬프트를 보내고 답변을 받아 출력합니다. 주고받을 때마다 내용을 복사하거나 commit, push, pull을 할 필요가 없습니다. PC 한 대에서 AI 도구의 서브에이전트만으로 충분하면 사용하지 않아도 됩니다.
+`agent-layers relay`는 다른 PC에 설치된 AI에게 SSH로 프롬프트를 보내고 답변을 받아 출력합니다. 주고받을 때마다 내용을 복사하거나 commit, push, pull을 할 필요가 없습니다. PC 한 대에서 AI 도구의 서브에이전트만으로 충분하면 사용하지 않아도 됩니다.
 
 ### 연결하기
 
-받는 PC에는 SSH 서버, git, Node.js 18.17 이상, 로그인한 Codex가 있어야 합니다. agent-layers는 설치하지 않아도 됩니다.
+받는 PC에는 SSH 서버, git, Node.js 18.17 이상, 로그인한 AI가 있어야 합니다. agent-layers는 설치하지 않아도 됩니다. Codex가 아닌 AI에게 맡기려면 Linux와 bubblewrap(`sudo apt install bubblewrap`)도 필요합니다. [받을 수 있는 AI](#받을-수-있는-ai)를 확인하십시오.
 
 1. 보내는 PC에서 `agent-layers relay add linux --host <계정>@<주소>`를 실행합니다. relay 전용 키를 만들고, 받는 PC에 붙여 넣을 한 줄을 출력합니다.
 2. 받는 PC의 터미널에 그 한 줄을 붙여 넣습니다.
-3. 1번 명령을 다시 실행합니다. Codex와 git을 확인한 뒤 `linux`라는 이름으로 등록합니다.
+3. 1번 명령을 다시 실행합니다. git을 확인하고 그 PC에서 찾은 AI를 보여 준 뒤 `linux`라는 이름으로 등록합니다. 찾지 못한 AI는 `--agents claude=<경로>`처럼 경로를 알려 줍니다.
 
 > 이 키를 가진 사람은 받는 PC에서 그 계정으로 모든 명령을 실행할 수 있습니다. 직접 관리하는 PC에만 등록하십시오. 등록을 취소하려면 받는 PC의 `~/.ssh/authorized_keys`에서 `agent-layers-relay`로 끝나는 줄을 지웁니다.
 
@@ -683,6 +683,7 @@ workflow 명령의 종료 코드는 다른 agent-layers 명령과 뜻이 다릅�
 | 하는 일 | 명령 |
 | --- | --- |
 | 질문하고 답변 받기 | `agent-layers relay send linux "질문"` |
+| 맡길 AI 고르기 (`--agent`를 생략하면 Codex) | `agent-layers relay send linux --agent claude "질문"` |
 | 긴 프롬프트를 파일로 보내기 | `agent-layers relay send linux --prompt-file prompt.md` |
 | 내 저장소의 마지막 커밋을 기준으로 코드 읽기 | `agent-layers relay send linux --repo work/my-repo "질문"` |
 | 코드 수정까지 맡기기 | `agent-layers relay send linux --repo work/my-repo --write "작업"` |
@@ -694,7 +695,7 @@ workflow 명령의 종료 코드는 다른 agent-layers 명령과 뜻이 다릅�
 - 여러 줄이거나 따옴표가 있는 프롬프트는 UTF-8 파일로 저장해 `--prompt-file`로 보냅니다. Windows PowerShell 5.1에서는 명령 인자의 큰따옴표와 파이프로 보낸 한글이 바뀔 수 있습니다.
 - `--repo`와 `--dir`에는 받는 PC의 폴더를 홈 폴더 기준 상대 경로로 적습니다. Git Bash는 `/`로 시작하는 경로를 Windows 경로로 바꾸므로 상대 경로가 안전합니다.
 - `--repo` 작업은 내 저장소 안에서 실행합니다. 받는 PC에 없는 커밋은 함께 보내므로 push하지 않아도 됩니다. 커밋하지 않은 변경은 보내지 않습니다.
-- `--write`가 없으면 Codex의 읽기 전용 샌드박스에서 실행합니다. `--write`를 붙여도 받는 PC의 원래 폴더가 아니라 별도 worktree에서 수정합니다. 이어 갈 때도 수정이 필요하면 `--write`를 다시 붙입니다.
+- `--write`가 없으면 파일을 고칠 수 없습니다. `--write`를 붙여도 받는 PC의 원래 폴더가 아니라 별도 worktree에서 수정합니다. 이어 갈 때도 수정이 필요하면 `--write`를 다시 붙입니다. 이어 가는 작업은 항상 같은 AI가 맡습니다.
 - 이어 간 작업의 `patch`에는 첫 작업부터 바뀐 내용이 모두 들어 있습니다. 앞 작업의 변경을 이미 적용했으면 `--last`를 붙입니다.
 - relay는 commit, push, merge를 하지 않습니다. `--apply`도 작업 폴더의 파일만 바꿉니다. 변경을 적용하는 동안에는 편집기에서 같은 파일을 저장하지 마십시오. `git apply`를 직접 실행할 때와 마찬가지로, 그 순간에 저장한 내용은 덮어써질 수 있습니다. git이 도중에 멈추면 모든 파일을 원래대로 되돌리고, 그사이 편집기가 같은 파일에 저장했을 경우에 대비해 되돌리기 직전의 내용을 `~/.agent-layers/relay/backup/`에 보관합니다. 되돌리지 못한 파일이 있으면 이전 내용도 그 폴더에 있습니다. relay는 폴더 경로를 알려 주며, 이 사본을 스스로 지우지 않습니다.
 - `.gitignore`에 걸리는 파일은 변경 내용에 들어가지 않습니다. 같은 대화의 앞 작업이 이미 보낸 파일은 계속 들어갑니다.
@@ -702,13 +703,13 @@ workflow 명령의 종료 코드는 다른 agent-layers 명령과 뜻이 다릅�
 - 연결이 끊겨도 작업은 계속되며, 다시 연결해 결과를 받습니다. 같은 프롬프트를 두 번 보내지 않습니다.
 - 작업은 기본 60분이 지나면 중단됩니다. `--max-minutes`로 바꿉니다.
 - 프롬프트와 답변은 받는 PC의 `~/.agent-layers/relay/jobs/`에 `clean`을 실행할 때까지 남습니다. 프롬프트에 비밀값을 넣지 마십시오.
-- 실행 중인 Codex에 추가 지시를 보낼 수는 없습니다. 끝난 뒤 `--continue`로 이어 갑니다.
+- 실행 중인 AI에 추가 지시를 보낼 수는 없습니다. 끝난 뒤 `--continue`로 이어 갑니다.
 
 ### 실행 중인 작업 지켜보기
 
-보내는 PC의 다른 터미널에서 `agent-layers board`를 엽니다. relay 작업의 상태, 걸린 시간, 마지막 도구의 종류가 나오고, 고른 작업에는 Codex 캐릭터가 섭니다. Enter를 누르면 실행한 명령, 파일 수정, Codex의 설명이 순서대로 나옵니다. 실패한 명령은 `failed`로 표시됩니다.
+보내는 PC의 다른 터미널에서 `agent-layers board`를 엽니다. relay 작업의 상태, 걸린 시간, 마지막 도구의 종류가 나오고, 고른 작업에는 그 AI의 캐릭터가 섭니다. Enter를 누르면 실행한 명령, 파일 수정, AI의 설명이 순서대로 나옵니다. 실패한 명령은 `failed`로 표시됩니다.
 
-- 보드의 다른 항목처럼 이름은 숨깁니다. `--private`을 붙이면 PC 이름, 프롬프트 첫 줄, Codex의 설명, 명령이 나오며 비밀값처럼 보이는 부분은 가립니다.
+- 보드의 다른 항목처럼 이름은 숨깁니다. `--private`을 붙이면 PC 이름, 프롬프트 첫 줄, AI의 설명, 명령이 나오며 비밀값처럼 보이는 부분은 가립니다.
 - 새 소식은 이 PC에서 `send`나 `result`가 기다리는 동안에만 들어옵니다. `send --no-wait`로 보냈으면 `result`를 실행합니다. 30초 동안 소식이 없으면 `NOT WATCHED`로 표시되며, 받는 PC에서는 계속 실행 중일 수 있습니다. 나중에 `result`를 실행하면 놓친 내용도 채워집니다.
 - 터미널에서 직접 `send`나 `result`를 실행하면 같은 소식이 짧은 줄로도 나옵니다. AI 도구가 실행하거나 `--json`을 붙이면 답변만 나옵니다.
 - 명령이 출력한 내용은 보드로 보내지 않습니다. 가린 진행 기록은 보내는 PC의 `~/.agent-layers/relay/jobs/`에 `clean`을 실행할 때까지 남습니다.
@@ -724,7 +725,21 @@ workflow 명령의 종료 코드는 다른 agent-layers 명령과 뜻이 다릅�
 | 3 | 사용자가 할 일이 있거나(`add`), 작업이 아직 실행 중임(`result --no-wait`) |
 | 4 | 연결 실패. 접수된 작업은 계속 실행됨 |
 
-받는 도구는 지금은 Codex만 지원합니다. 실제로 확인한 조합은 Windows에서 보내고 Linux에서 받는 경우이며, macOS와 Windows에서 받는 경우는 확인하지 않았습니다. 이 두 환경에서는 강제로 종료된 작업의 프로세스 번호를 다른 프로그램이 이어받으면 계속 실행 중으로 보일 수 있습니다.
+### 받을 수 있는 AI
+
+| 상태 | AI (`--agent` 이름) |
+| --- | --- |
+| Windows에서 Linux로 보내 수정, 이어 가기, 취소, 쓰기 제한까지 실제로 확인함 | Codex(`codex`), Claude Code(`claude`), Antigravity CLI(`antigravity`), Grok Build(`grok`) |
+| 공식 문서를 따라 구현했고, 받는 쪽으로 실행해 보지는 않음 | Gemini CLI(`gemini`), GitHub Copilot CLI(`copilot`), Cursor CLI(`cursor`), OpenCode(`opencode`), Junie(`junie`), Kiro CLI(`kiro`), Amp(`amp`), Factory Droid(`factory`), Devin CLI(`devin`), Qwen Code(`qwen`), Cline(`cline`), Goose(`goose`), Kimi Code(`kimi`) |
+| 프롬프트 하나에 답하고 끝나는 명령이 없어 받을 수 없음 | Zed(`zed`) |
+
+- Codex는 자체 샌드박스에서 실행합니다. 나머지 AI는 모두 bubblewrap 안에서 실행하며, `~/.claude` 같은 자기 상태 폴더와 `--write`를 붙였을 때의 worktree에만 쓸 수 있습니다. bubblewrap이 동작하지 않으면 제한 없이 실행하지 않고 작업을 거부합니다.
+- bubblewrap 안에서는 `~/.ssh`, `~/.gnupg`, `~/.config/gh`와 git 비밀번호가 저장된 파일이 보이지 않으므로 그 정보로 push할 수 없습니다. 네트워크는 사용할 수 있고 다른 파일은 읽을 수 있습니다.
+- relay는 AI의 자체 확인 절차를 끄는 옵션을 쓰지 않습니다. 그 AI의 설정 때문에 명령이 거부되면 답변에 나오므로, 받는 PC의 그 AI 설정에서 허용합니다.
+- Kiro와 Devin은 대화 번호를 알려 주지 않아 `--continue`를 쓸 수 없습니다. Kiro, Devin, Junie, Factory Droid, Cline은 실행 중에 보드에 나오는 내용이 거의 없습니다.
+- Cursor는 프롬프트를 명령 인자로 받습니다. 그 PC의 다른 사용자가 프로세스 목록에서 볼 수 있고, 길이는 100 KB까지입니다.
+
+실제로 확인한 조합은 Windows에서 보내고 Linux에서 받는 경우이며, macOS와 Windows에서 받는 경우는 확인하지 않았습니다. 이 두 환경에서는 강제로 종료된 작업의 프로세스 번호를 다른 프로그램이 이어받으면 계속 실행 중으로 보일 수 있습니다.
 
 # PART 4 — 점검과 문제 해결
 
@@ -875,7 +890,7 @@ npm install --global agent-layers
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | 진행 중인 실행에 중단을 요청하고 결과를 기다립니다 | 아니요 |
 | workflow (preview) | `agent-layers board [run-id]` | workflow 실행과 relay 작업의 도구 호출을 터미널에 보여 줍니다 | 예 |
 | relay (preview) | `agent-layers relay add <이름> --host <계정@주소>` | 다른 PC를 SSH로 연결하고 등록합니다 | 아니요 |
-| relay (preview) | `agent-layers relay send <이름> "<프롬프트>"` | 다른 PC의 Codex에게 작업을 보내고 답변을 받습니다 | 아니요 |
+| relay (preview) | `agent-layers relay send <이름> "<프롬프트>"` | 다른 PC의 AI에게 작업을 보내고 답변을 받습니다 | 아니요 |
 | relay (preview) | `agent-layers relay result <작업 번호>` | 보낸 작업의 결과를 받습니다 | 아니요 (진행 기록을 저장) |
 | relay (preview) | `agent-layers relay patch <작업 번호>` | 바뀐 코드를 보여 줍니다. `--apply`를 붙이면 내 저장소에 적용합니다 | 예 (`--apply`, `--out` 제외) |
 | relay (preview) | `agent-layers relay cancel <작업 번호>` / `clean <작업 번호>` | 작업을 중단하거나 작업 파일을 지웁니다 | 아니요 |

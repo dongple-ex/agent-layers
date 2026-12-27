@@ -52,6 +52,7 @@ const MAKERS = {
 };
 const MODEL_MAKER = [[/^(claude|opus|sonnet|haiku|fable)/i, 'claude'], [/^(gpt|codex|o\d)/i, 'codex'], [/^grok/i, 'grok'], [/^gemini/i, 'gemini']];
 const COMMAND_MAKER = [[/^claude\b/i, 'claude'], [/^codex\b/i, 'codex'], [/^grok\b/i, 'grok'], [/^(gemini|agy)\b/i, 'gemini']];
+const AGENT_MAKER = { claude: 'claude', codex: 'codex', grok: 'grok', gemini: 'gemini', antigravity: 'gemini' };
 const PROPS = {
   check: ['......a', '.....aa', 'a...aa.', 'aa.aa..', '.aaa...', '..a....'],
   stop: ['..aa...', '..aa...', '..aa...', '..aa...', '.......', '..aa...'],
@@ -80,6 +81,10 @@ const BODY_WIDTH = 15;
 const PROP_WIDTH = 7;
 const WIDE_WIDTH = 18;
 const GAP = 2;
+
+export function makerOfAgent(id) {
+  return Object.prototype.hasOwnProperty.call(AGENT_MAKER, id) ? AGENT_MAKER[id] : 'ai';
+}
 
 export function makerOf(agent) {
   if (!agent) {

@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process';
 import { invocation, run } from '../util/proc.js';
 
 const REPLY_MARK = '@@agent-layers-relay@@';
-const SOURCE = fs.readFileSync(new URL('./remote.js', import.meta.url), 'utf8');
+const source = (name) => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
+const SOURCE = `${source('./agents.js')}\n${source('./remote.js').replace("import { RELAY_AGENTS } from './agents.js';", '')}`;
 const SILENT_MS = 60000;
 const RETRY_SECONDS = [1, 2, 4, 8, 15, 30];
 

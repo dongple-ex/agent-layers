@@ -664,17 +664,17 @@ Exit codes of the workflow commands mean something different from the other agen
 ---
 ---
 
-## Hand work to Codex on another PC (preview)
+## Hand work to an AI on another PC (preview)
 
-`agent-layers relay` sends a prompt over SSH to the Codex installed on another PC and prints the answer. You do not have to copy text or commit, push and pull for every exchange. If the subagents of your AI tool on one PC are enough, you do not need it.
+`agent-layers relay` sends a prompt over SSH to an AI agent installed on another PC and prints the answer. You do not have to copy text or commit, push and pull for every exchange. If the subagents of your AI tool on one PC are enough, you do not need it.
 
 ### Connect
 
-The receiving PC needs an SSH server, git, Node.js 18.17 or later and a logged-in Codex. It does not need agent-layers.
+The receiving PC needs an SSH server, git, Node.js 18.17 or later and the agent, logged in. It does not need agent-layers. Agents other than Codex also need Linux with bubblewrap (`sudo apt install bubblewrap`); see [Which AI can receive](#which-ai-can-receive).
 
 1. On the sending PC, run `agent-layers relay add linux --host <user>@<address>`. It creates a key used only by relay and prints one line for the receiving PC.
 2. Paste that line into a terminal on the receiving PC.
-3. Run the command from step 1 again. It checks Codex and git, then stores the PC as `linux`.
+3. Run the command from step 1 again. It checks git, lists the agents it found there and stores the PC as `linux`. If it does not find one, give its path: `--agents claude=<path>`.
 
 > Whoever holds this key can run any command as that user on the receiving PC. Register it only on PCs you manage. To revoke it, delete the line ending in `agent-layers-relay` from `~/.ssh/authorized_keys` on the receiving PC.
 
@@ -683,6 +683,7 @@ The receiving PC needs an SSH server, git, Node.js 18.17 or later and a logged-i
 | Task | Command |
 | --- | --- |
 | Ask and get the answer | `agent-layers relay send linux "question"` |
+| Choose who does it (Codex without `--agent`) | `agent-layers relay send linux --agent claude "question"` |
 | Send a long prompt from a file | `agent-layers relay send linux --prompt-file prompt.md` |
 | Read code as of your last commit | `agent-layers relay send linux --repo work/my-repo "question"` |
 | Let it change code | `agent-layers relay send linux --repo work/my-repo --write "task"` |
@@ -694,7 +695,7 @@ The receiving PC needs an SSH server, git, Node.js 18.17 or later and a logged-i
 - Save a prompt with several lines or quotes as a UTF-8 file and send it with `--prompt-file`. Windows PowerShell 5.1 can change double quotes in arguments and non-English text sent through a pipe.
 - Give `--repo` and `--dir` as folders on the receiving PC, relative to its home folder. Git Bash rewrites paths that start with `/` into Windows paths, so relative paths are safer.
 - Run `--repo` jobs inside your copy of the repository. Commits the receiving PC does not have are sent along, so you do not need to push. Uncommitted changes are not sent.
-- Without `--write` the job runs in Codex's read-only sandbox. With it, edits go to a separate worktree, not to the original folder on the receiving PC. Pass `--write` again when a follow-up needs to edit.
+- Without `--write` the job cannot change files. With it, edits go to a separate worktree, not to the original folder on the receiving PC. Pass `--write` again when a follow-up needs to edit. A follow-up always goes to the same agent.
 - The `patch` of a follow-up job holds every change since the first job. Add `--last` if you already applied the earlier one.
 - Relay never commits, pushes or merges. `--apply` only changes files in your working tree. Do not save the same files in an editor while the changes are being applied; as with `git apply` itself, a save in that moment can be overwritten. If git stops halfway, relay puts every file back and keeps what it replaced under `~/.agent-layers/relay/backup/`, in case an editor saved to the same file meanwhile. If a file cannot be put back, its earlier contents are in that folder too. Relay prints the path and never deletes these copies.
 - Files that `.gitignore` covers are not part of the patch, unless an earlier job of the same conversation already sent them.
@@ -702,13 +703,13 @@ The receiving PC needs an SSH server, git, Node.js 18.17 or later and a logged-i
 - A job keeps running when the connection drops, and relay reconnects for the result. It never sends the same prompt twice.
 - A job is stopped after 60 minutes. Change that with `--max-minutes`.
 - Prompts and answers stay in `~/.agent-layers/relay/jobs/` on the receiving PC until you run `clean`. Do not put secrets in a prompt.
-- You cannot steer a Codex that is still running. Use `--continue` after it ends.
+- You cannot steer an agent that is still running. Use `--continue` after it ends.
 
 ### Watch a job while it runs
 
-Open `agent-layers board` in another terminal on the sending PC. A relay job appears there with its state, the time spent and the kind of the last tool, and the selected job has the Codex character. Enter opens every command, file change and message in order. A command that failed is shown as `failed`.
+Open `agent-layers board` in another terminal on the sending PC. A relay job appears there with its state, the time spent and the kind of the last tool, and the selected job has the character of its agent. Enter opens every command, file change and message in order. A command that failed is shown as `failed`.
 
-- Names stay hidden as on the rest of the board. `--private` shows the PC, the first line of the prompt, what Codex says and its commands, with secret-looking parts masked.
+- Names stay hidden as on the rest of the board. `--private` shows the PC, the first line of the prompt, what the agent says and its commands, with secret-looking parts masked.
 - News arrives only while `send` or `result` is waiting on this PC. After `send --no-wait` run `result`. With no news for 30 seconds the job shows `NOT WATCHED`; it may still be running on the other PC. When you run `result` later, the board fills in what it missed.
 - When you run `send` or `result` yourself in a terminal, the same news is also printed as short lines. An AI tool that runs the command, and `--json`, get only the answer.
 - What the commands print is not sent to the board. The masked news stays in `~/.agent-layers/relay/jobs/` on the sending PC until `clean`.
@@ -724,7 +725,21 @@ Open `agent-layers board` in another terminal on the sending PC. A relay job app
 | 3 | you have something to do (`add`), or the job is still running (`result --no-wait`) |
 | 4 | connection failed; a job that was accepted keeps running |
 
-Only Codex can receive jobs for now. The combination that was really tested is sending from Windows to Linux. Receiving on macOS or Windows was not tested; there, a job whose process was killed can keep showing as running if the system gave its process number to another program.
+### Which AI can receive
+
+| State | Agents (`--agent` name) |
+| --- | --- |
+| Really tested, from Windows to Linux: change, follow-up, cancel and write limits | Codex (`codex`), Claude Code (`claude`), Antigravity CLI (`antigravity`), Grok Build (`grok`) |
+| Built from the official documentation, not run as a receiver | Gemini CLI (`gemini`), GitHub Copilot CLI (`copilot`), Cursor CLI (`cursor`), OpenCode (`opencode`), Junie (`junie`), Kiro CLI (`kiro`), Amp (`amp`), Factory Droid (`factory`), Devin CLI (`devin`), Qwen Code (`qwen`), Cline (`cline`), Goose (`goose`), Kimi Code (`kimi`) |
+| Cannot receive: it has no command that answers one prompt and ends | Zed (`zed`) |
+
+- Codex runs in its own sandbox. Every other agent runs inside bubblewrap: it can write only its own state folder, such as `~/.claude`, and the worktree when you pass `--write`. Without a working bubblewrap the job is refused, never run without limits.
+- Inside bubblewrap the agent does not see `~/.ssh`, `~/.gnupg`, `~/.config/gh` and files with stored git passwords, so it cannot push with them. It still has network access and can read your other files.
+- Relay does not use the options that turn an agent's own checks off. If the agent's own settings refuse a command, the answer says so; allow it in that agent's settings on the receiving PC.
+- Kiro and Devin give no conversation number, so `--continue` does not work with them. With Kiro, Devin, Junie, Factory Droid and Cline the board shows little or nothing while the job runs.
+- Cursor takes the prompt as a command argument, so other users of that PC can see it in the process list, and it can be 100 KB long at most.
+
+The combination that was really tested is sending from Windows to Linux. Receiving on macOS or Windows was not tested; there, a job whose process was killed can keep showing as running if the system gave its process number to another program.
 
 # PART 4 — Checks and troubleshooting
 
@@ -875,7 +890,7 @@ Commands marked "yes" in the read-only column write nothing and can be run at an
 | workflow (preview) | `agent-layers workflow cancel <run-id>` | Asks a running run to stop and waits for the result | no |
 | workflow (preview) | `agent-layers board [run-id]` | Shows workflow runs and relay jobs with their tool calls in the terminal | yes |
 | relay (preview) | `agent-layers relay add <name> --host <user@address>` | connect another PC over SSH and store it | no |
-| relay (preview) | `agent-layers relay send <name> "<prompt>"` | send work to Codex on another PC and get the answer | no |
+| relay (preview) | `agent-layers relay send <name> "<prompt>"` | send work to an AI on another PC and get the answer | no |
 | relay (preview) | `agent-layers relay result <job>` | get the result of a job you sent | no (keeps the live record) |
 | relay (preview) | `agent-layers relay patch <job>` | show the code changes; `--apply` applies them to your repository | yes (except `--apply` and `--out`) |
 | relay (preview) | `agent-layers relay cancel <job>` / `clean <job>` | stop a job or remove its files | no |

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { RELAY_AGENTS } from './agents.js';
 
 const REPLY_MARK = '@@agent-layers-relay@@';
 const ID_RE = /^[0-9a-z][0-9a-z-]{0,63}$/;
@@ -18,7 +19,10 @@ const COLLECT_MS = 5 * 60000;
 const COLLECT_AFTER_CANCEL_MS = 10000;
 const MAX_COMMITS = 5000;
 const MAX_ROW_TEXT = 4000;
-const SHELL_WRAPPER = /^\S*sh -l?c (['"]?)([\s\S]*)\1$/;
+const MAX_ARGUMENT_BYTES = 100 * 1024;
+const PRIVATE_FOLDERS = ['.ssh', '.gnupg', '.config/gh'];
+const PRIVATE_FILES = ['.git-credentials', '.config/git/credentials', '.netrc'];
+const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 const IS_WIN = process.platform === 'win32';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -100,11 +104,15 @@ function hasCommit(repo, commit) {
   return git(repo, ['cat-file', '-e', `${commit}^{commit}`], { allowFailure: true }).code === 0;
 }
 
+function userToolDirs(command) {
+  return [['.local', 'bin'], [`.${command}`, 'bin'], ['.npm-global', 'bin'], ['bin']].map((parts) => path.join(os.homedir(), ...parts));
+}
+
 function resolveTool(command) {
   if (/[\\/]/.test(command) || /\.[cm]?js$/i.test(command)) {
     return path.resolve(os.homedir(), command.replace(/^~[\\/]/, ''));
   }
-  for (const dir of (process.env.PATH || '').split(path.delimiter).filter((d) => path.isAbsolute(d))) {
+  for (const dir of [...(process.env.PATH || '').split(path.delimiter), ...userToolDirs(command)].filter((d) => path.isAbsolute(d))) {
     for (const ext of IS_WIN ? ['.exe', ''] : ['']) {
       const file = path.join(dir, command + ext);
       try {
@@ -117,11 +125,70 @@ function resolveTool(command) {
       }
     }
   }
-  return fail('no_codex', `cannot find ${command} on this machine`);
+  return fail('no_agent', `cannot find ${command} on this machine`);
 }
 
 function toolInvocation(command) {
   return /\.[cm]?js$/i.test(command) ? { file: process.execPath, prefix: [command] } : { file: command, prefix: [] };
+}
+
+function agentOf(id) {
+  if (!Object.prototype.hasOwnProperty.call(RELAY_AGENTS, id)) {
+    fail('invalid', `relay cannot start ${id}`);
+  }
+  return RELAY_AGENTS[id];
+}
+
+function findAgent(id, command) {
+  const names = command ? [command] : agentOf(id).commands;
+  for (const name of names) {
+    try {
+      return resolveTool(name);
+    } catch (err) {
+      if (err.relayCode !== 'no_agent') {
+        throw err;
+      }
+    }
+  }
+  return fail('no_agent', `cannot find ${names.join(' or ')} on this machine`);
+}
+
+function toolEnv(tool) {
+  return { ...process.env, PATH: [process.env.PATH, path.dirname(tool), path.dirname(process.execPath)].filter(Boolean).join(path.delimiter) };
+}
+
+function sandboxProblem() {
+  if (process.platform !== 'linux') {
+    return `only Codex can receive jobs on ${process.platform}: the other agents need bubblewrap, which is for Linux`;
+  }
+  const r = spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', 'true'], { encoding: 'utf8', timeout: 20000 });
+  if (r.error?.code === 'ENOENT') {
+    return 'bubblewrap is missing there. It keeps every agent except Codex from writing outside its folder. Install it (Debian and Ubuntu: sudo apt install bubblewrap)';
+  }
+  return r.status === 0 ? null : `bubblewrap cannot make a sandbox there: ${(r.stderr || r.error?.message || '').trim().slice(-500)}`;
+}
+
+function sandboxArgs(job, state) {
+  const folder = fs.realpathSync(job.folder);
+  const inHome = (names) => names.map((name) => path.join(os.homedir(), name)).filter((file) => fs.existsSync(file)).map((file) => fs.realpathSync(file));
+  const own = inHome(state);
+  const isInOwn = own.some((file) => folder === file || folder.startsWith(`${file}/`));
+  return [
+    '--ro-bind', '/', '/',
+    '--dev', '/dev',
+    '--proc', '/proc',
+    '--tmpfs', '/tmp',
+    '--tmpfs', '/run',
+    ...['/run/systemd/resolve', '/run/current-system'].flatMap((dir) => ['--ro-bind-try', dir, dir]),
+    ...[os.homedir(), ...(job.repo ? [job.repo] : []), folder].map((dir) => fs.realpathSync(dir)).flatMap((dir) => ['--ro-bind', dir, dir]),
+    ...own.flatMap((file) => ['--bind', file, file]),
+    ...inHome(PRIVATE_FOLDERS).flatMap((dir) => ['--tmpfs', dir]),
+    ...inHome(PRIVATE_FILES).flatMap((file) => ['--ro-bind', '/dev/null', file]),
+    ...(job.write || isInOwn ? [job.write ? '--bind' : '--ro-bind', folder, folder] : []),
+    '--unshare-pid',
+    '--die-with-parent',
+    '--chdir', folder,
+  ];
 }
 
 function processStart(pid) {
@@ -279,26 +346,37 @@ function isBusy(id) {
   return isOwnerAlive(jobDir(id), 'starting.json');
 }
 
-function opHello(request) {
-  let tool = null;
+function describeAgent(id, command) {
+  const { label, login } = agentOf(id);
+  let file;
   try {
-    tool = toolInvocation(resolveTool(request.codex || 'codex'));
+    file = findAgent(id, command);
   } catch (err) {
-    if (err.relayCode !== 'no_codex') {
-      throw err;
+    if (err.relayCode === 'no_agent') {
+      return null;
     }
+    throw err;
   }
-  const probe = (args) => tool === null ? { status: null } : spawnSync(tool.file, [...tool.prefix, ...args], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+  const tool = toolInvocation(file);
+  const probe = (args) => spawnSync(tool.file, [...tool.prefix, ...args], { encoding: 'utf8', timeout: 20000, windowsHide: true, env: toolEnv(file) });
   const version = probe(['--version']);
+  if (version.status !== 0) {
+    return null;
+  }
+  return { id, label, version: version.stdout.trim().split('\n')[0], loggedIn: login ? probe(login).status === 0 : null };
+}
+
+function opHello(request) {
   const gitVersion = spawnSync('git', ['--version'], { encoding: 'utf8', windowsHide: true });
+  const agents = Object.keys(RELAY_AGENTS).map((id) => describeAgent(id, request.agents?.[id])).filter(Boolean);
   return {
     host: os.hostname(),
     user: os.userInfo().username,
     platform: `${process.platform} ${process.arch}`,
     node: process.version,
     git: gitVersion.status === 0 ? gitVersion.stdout.trim() : null,
-    codex: version.status === 0 ? version.stdout.trim() : null,
-    codexLoggedIn: version.status === 0 ? probe(['login', 'status']).status === 0 : null,
+    agents,
+    sandboxProblem: agents.every((agent) => agentOf(agent.id).hasOwnSandbox) ? null : sandboxProblem(),
   };
 }
 
@@ -336,11 +414,15 @@ function continueFrom(request) {
     fail('no_session', `job ${request.parent} has no conversation to continue`);
   }
   const parentDir = jobDir(request.parent);
+  const parent = readJson(path.join(parentDir, 'job.json'));
+  const parentAgent = parent.agent || 'codex';
+  if (parentAgent !== request.agent) {
+    fail('invalid', `job ${request.parent} ran on ${parentAgent}, so only ${parentAgent} can continue it`);
+  }
   if (!createJson(path.join(parentDir, 'continued-by.json'), { id: request.id })) {
     const { continuedBy } = jobState(request.parent);
     fail('busy', continuedBy ? `job ${request.parent} was already continued by ${continuedBy}; continue that one` : `job ${request.parent} is being removed`);
   }
-  const parent = readJson(path.join(parentDir, 'job.json'));
   return { parent, session: parentState.session, previousTree: parentState.tree || parent.previousTree || parent.base };
 }
 
@@ -356,7 +438,14 @@ async function opStart(request) {
   if (request.write && !request.repo && !request.parent) {
     fail('invalid', 'write access needs a repository');
   }
-  const codex = resolveTool(request.codex || 'codex');
+  const tool = findAgent(request.agent, request.tool);
+  const problem = agentOf(request.agent).hasOwnSandbox ? null : sandboxProblem();
+  if (problem) {
+    fail('no_sandbox', problem);
+  }
+  if (agentOf(request.agent).promptIsArgument && Buffer.byteLength(request.prompt) > MAX_ARGUMENT_BYTES) {
+    fail('invalid', `${request.agent} takes prompts of up to 100 KB. Put the long part in a file of the repository and name it in the prompt`);
+  }
   fs.mkdirSync(jobsRoot(), { recursive: true, mode: 0o700 });
   fs.chmodSync(jobsRoot(), 0o700);
   if (fs.existsSync(dir)) {
@@ -372,7 +461,7 @@ async function opStart(request) {
     fs.rmSync(fresh, { recursive: true, force: true });
     throw err;
   }
-  const job = { id: request.id, write: Boolean(request.write), model: request.model || null, codex, maxMinutes: request.maxMinutes, parent: request.parent || null };
+  const job = { id: request.id, write: Boolean(request.write), model: request.model || null, agent: request.agent, tool, maxMinutes: request.maxMinutes, parent: request.parent || null };
   let continued = false;
   try {
     if (request.parent) {
@@ -687,24 +776,26 @@ async function savePatches(job, dir, stopReason) {
   }
 }
 
-function readEvents(file) {
-  const seen = { session: null, usage: null, error: null };
-  for (const line of fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : []) {
+function readEvents(file, job) {
+  const { events, isPlainText, isOneDocument, ownSession } = agentOf(job.agent);
+  const seen = { session: null, usage: null, error: null, answer: null };
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  if (isPlainText) {
+    return { ...seen, answer: text.replace(ANSI, '') };
+  }
+  for (const line of isOneDocument ? [text] : text.split('\n')) {
     let event;
     try {
       event = JSON.parse(line) || {};
     } catch {
       continue;
     }
-    if (event.type === 'thread.started' && SESSION_RE.test(event.thread_id)) {
-      seen.session = event.thread_id;
-    } else if (event.type === 'turn.completed') {
-      seen.usage = event.usage || null;
-    } else if (event.type === 'turn.failed' || event.type === 'error') {
-      seen.error = event.error?.message || event.message || null;
-    }
+    events.read(event, seen);
   }
-  return seen;
+  if (ownSession) {
+    seen.session = job.session || job.id;
+  }
+  return { ...seen, session: SESSION_RE.test(seen.session || '') ? seen.session : null };
 }
 
 function newLines(tail) {
@@ -723,40 +814,32 @@ function newLines(tail) {
   }
 }
 
-function progressRow(event) {
-  const item = event.item || {};
-  if (item.type === 'agent_message') {
-    return event.type === 'item.completed' ? { phase: 'say', text: item.text } : null;
-  }
-  const [tool, summary] = {
-    command_execution: ['Bash', String(item.command ?? '').replace(SHELL_WRAPPER, '$2')],
-    file_change: ['apply_patch', (Array.isArray(item.changes) ? item.changes : []).map((c) => c.path).join(', ')],
-    web_search: ['WebSearch', item.query],
-    mcp_tool_call: [`${item.server}.${item.tool}`, null],
-  }[item.type] || [];
-  if (!tool) {
-    return null;
-  }
-  if (event.type === 'item.started') {
-    return { phase: 'start', id: item.id, tool, summary };
-  }
-  return event.type === 'item.completed' ? { phase: ['failed', 'declined'].includes(item.status) || item.exit_code > 0 ? 'failed' : 'ok', id: item.id, tool, summary } : null;
-}
-
 function newProgress(job, dir) {
   const tail = { file: path.join(dir, 'events.jsonl'), offset: 0 };
   const shorten = (text) => String(text).split(job.folder).join('.').split(os.homedir()).join('~').slice(0, MAX_ROW_TEXT);
+  const { events, isPlainText } = agentOf(job.agent);
+  const calls = new Map();
   let n = 0;
   return () => {
+    if (isPlainText) {
+      return;
+    }
     const rows = [];
     for (const line of newLines(tail)) {
-      let row;
+      let found;
       try {
-        row = progressRow(JSON.parse(line));
+        found = events.rows(JSON.parse(line));
       } catch {
         continue;
       }
-      if (row) {
+      for (const part of found) {
+        if (part.phase === 'start') {
+          calls.set(part.id, { tool: part.tool, summary: part.summary });
+        }
+        const row = { ...calls.get(part.id), ...part };
+        if (row.phase !== 'say' && !row.tool) {
+          continue;
+        }
         n += 1;
         rows.push(JSON.stringify({ n, at: Date.now(), ...row, ...(row.summary ? { summary: shorten(row.summary) } : {}), ...(row.text ? { text: shorten(row.text) } : {}) }));
       }
@@ -781,19 +864,12 @@ function killTree(child, signal) {
   }
 }
 
-function codexArgs(job, dir) {
-  const sandbox = job.write ? 'workspace-write' : 'read-only';
-  return [
-    'exec',
-    ...(job.session ? ['resume', job.session] : []),
-    '--skip-git-repo-check',
-    '-c', 'approval_policy="never"',
-    '-c', `sandbox_mode="${sandbox}"`,
-    ...(job.model ? ['-m', job.model] : []),
-    '--json',
-    '-o', path.join(dir, 'answer.md'),
-    '-',
-  ];
+function launch(job, dir) {
+  const agent = agentOf(job.agent);
+  const tool = toolInvocation(job.tool);
+  const command = [tool.file, ...tool.prefix, ...agent.args(job, { answer: path.join(dir, 'answer.md'), prompt: path.join(dir, 'prompt.md'), text: agent.promptIsArgument ? fs.readFileSync(path.join(dir, 'prompt.md'), 'utf8') : null })];
+  const [file, ...args] = agent.hasOwnSandbox ? command : ['bwrap', ...sandboxArgs(job, agent.state), '--', ...command];
+  return { file, args };
 }
 
 export async function runJob(dir) {
@@ -803,13 +879,14 @@ export async function runJob(dir) {
   writeJson(path.join(dir, 'owner.json'), { ...me(), startedAt });
   const out = fs.openSync(path.join(dir, 'events.jsonl'), 'a', 0o600);
   const err = fs.openSync(path.join(dir, 'stderr.txt'), 'a', 0o600);
-  const tool = toolInvocation(job.codex);
-  const child = spawn(tool.file, [...tool.prefix, ...codexArgs(job, dir)], {
+  const agent = agentOf(job.agent);
+  const { file, args } = launch(job, dir);
+  const child = spawn(file, args, {
     cwd: job.folder,
     detached: !IS_WIN,
     windowsHide: true,
     stdio: ['pipe', out, err],
-    env: { ...process.env, AGENT_LAYERS_RELAY_JOB: job.id },
+    env: { ...toolEnv(job.tool), ...agent.env, AGENT_LAYERS_RELAY_JOB: job.id },
   });
   if (child.pid) {
     writeJson(path.join(dir, 'codex.json'), { pid: child.pid, start: processStart(child.pid), startedAt: Date.now() });
@@ -842,7 +919,8 @@ export async function runJob(dir) {
     child.on('error', (error) => resolve({ exitCode: null, spawnError: error.message }));
     child.on('exit', (exitCode, signal) => resolve({ exitCode, signal }));
     child.stdin.on('error', () => {});
-    child.stdin.end(fs.readFileSync(path.join(dir, 'prompt.md')));
+    const prompt = fs.readFileSync(path.join(dir, 'prompt.md'));
+    child.stdin.end(agent.input ? agent.input(prompt.toString('utf8')) : prompt);
   });
   clearInterval(watch);
   if (stopped && child.pid) {
@@ -851,18 +929,18 @@ export async function runJob(dir) {
   fs.closeSync(out);
   fs.closeSync(err);
   saveProgress();
-  const events = readEvents(path.join(dir, 'events.jsonl'));
+  const events = readEvents(path.join(dir, 'events.jsonl'), job);
   const answerFile = path.join(dir, 'answer.md');
-  const answer = fs.existsSync(answerFile) ? fs.readFileSync(answerFile, 'utf8') : '';
+  const answer = fs.existsSync(answerFile) ? fs.readFileSync(answerFile, 'utf8') : events.answer || '';
   const result = { exitCode: ended.exitCode, session: events.session || job.session || null, usage: events.usage, seconds: Math.round((Date.now() - startedAt) / 1000), answer, ...(progressError ? { progressError } : {}) };
   if (stopped) {
     Object.assign(result, { state: stopped, reason: stopped === 'timeout' ? `stopped after ${job.maxMinutes} minutes` : 'cancelled' });
-  } else if (ended.exitCode === 0 && answer.trim()) {
+  } else if (ended.exitCode === 0 && answer.trim() && (agent.hasOwnSandbox || !events.error)) {
     result.state = 'done';
   } else {
     const stderrTail = fs.readFileSync(path.join(dir, 'stderr.txt'), 'utf8').trim().slice(-2000);
-    const why = ended.exitCode === 0 ? 'codex ended without an answer' : `codex ended with ${ended.signal || `code ${ended.exitCode}`}`;
-    Object.assign(result, { state: 'failed', reason: ended.spawnError ? `cannot start ${job.codex}: ${ended.spawnError}` : [why, events.error || stderrTail].filter(Boolean).join(': ') });
+    const why = ended.exitCode === 0 ? `${job.agent} ended without an answer` : `${job.agent} ended with ${ended.signal || `code ${ended.exitCode}`}`;
+    Object.assign(result, { state: 'failed', reason: ended.spawnError ? `cannot start ${file}: ${ended.spawnError}` : [why, events.error || stderrTail].filter(Boolean).join(': ') });
   }
   if (job.repo && (job.write || job.previousTree)) {
     const isCancelled = () => fs.existsSync(path.join(dir, 'cancel'));

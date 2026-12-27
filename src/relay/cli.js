@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { ADAPTERS } from '../adapters/registry.js';
 import { exists, listFiles, readText, writeTextAtomic } from '../util/fsx.js';
 import { error, info, printable, table, warn } from '../util/log.js';
 import { run } from '../util/proc.js';
+import { RELAY_AGENTS } from './agents.js';
 import { applyPatch } from './apply.js';
 import { bundleMissing, localGit, localRepo } from './bundle.js';
 import { openProgress, progressFile } from './progress.js';
@@ -13,10 +15,10 @@ import { call, callAgain, followAgain, relayError, sleep } from './transport.js'
 const EXIT_CODES = { E_RELAY_INPUT: 2, E_RELAY_CONNECTION: 4 };
 const COMMON = { json: 'switch', quiet: 'switch', q: 'switch', home: 'value', source: 'value' };
 const COMMANDS = {
-  add: { run: cmdAdd, args: [1, 1], flags: { host: 'value', port: 'value', key: 'value', node: 'value', codex: 'value' }, usage: 'relay add <name> --host <user@address> [--port <n>] [--key <file>] [--node <path>] [--codex <path>]' },
+  add: { run: cmdAdd, args: [1, 1], flags: { host: 'value', port: 'value', key: 'value', node: 'value', codex: 'value', agents: 'value' }, usage: 'relay add <name> --host <user@address> [--port <n>] [--key <file>] [--node <path>] [--agents <id>=<path>,...]' },
   list: { run: cmdList, args: [0, 0], flags: {}, usage: 'relay list [--json]' },
   remove: { run: cmdRemove, args: [1, 1], flags: {}, usage: 'relay remove <name>' },
-  send: { run: cmdSend, args: [1, 2], flags: { repo: 'value', dir: 'value', write: 'switch', continue: 'value', model: 'value', 'prompt-file': 'value', 'no-wait': 'switch', 'max-minutes': 'value' }, usage: 'relay send <name> [<prompt>] [--prompt-file <file>] [--repo <remote repo> [--write] | --dir <remote folder> | --continue <job> [--write]] [--model <m>] [--max-minutes <n>] [--no-wait] [--json]' },
+  send: { run: cmdSend, args: [1, 2], flags: { repo: 'value', dir: 'value', write: 'switch', continue: 'value', agent: 'value', model: 'value', 'prompt-file': 'value', 'no-wait': 'switch', 'max-minutes': 'value' }, usage: 'relay send <name> [<prompt>] [--agent <id>] [--prompt-file <file>] [--repo <remote repo> [--write] | --dir <remote folder> | --continue <job> [--write]] [--model <m>] [--max-minutes <n>] [--no-wait] [--json]' },
   result: { run: cmdResult, args: [1, 1], flags: { 'no-wait': 'switch' }, usage: 'relay result <job> [--no-wait] [--json]' },
   patch: { run: cmdPatch, args: [1, 1], flags: { last: 'switch', out: 'value', apply: 'switch' }, usage: 'relay patch <job> [--last] [--out <file> | --apply]' },
   cancel: { run: cmdCancel, args: [1, 1], flags: {}, usage: 'relay cancel <job>' },
@@ -154,6 +156,26 @@ function remoteFolder(value, label) {
   return value;
 }
 
+function agentId(value) {
+  if (!Object.prototype.hasOwnProperty.call(RELAY_AGENTS, value)) {
+    const known = ADAPTERS.find((adapter) => adapter.id === value);
+    throw inputError(`${known ? `${known.name} has no command that answers one prompt and ends, so it cannot receive jobs` : `unknown agent "${value}"`}. Can receive: ${Object.keys(RELAY_AGENTS).join(', ')}`);
+  }
+  return value;
+}
+
+function agentPaths(flags) {
+  const paths = flags.codex ? { codex: flags.codex } : {};
+  for (const entry of flags.agents?.split(',') || []) {
+    const at = entry.indexOf('=');
+    if (at < 1 || at === entry.length - 1) {
+      throw inputError('--agents needs <id>=<path>, for example claude=.local/bin/claude');
+    }
+    paths[agentId(entry.slice(0, at))] = entry.slice(at + 1);
+  }
+  return paths;
+}
+
 function cmdAdd(ctx, flags, name) {
   matching(name, NAME_RE, 'the name (lowercase letters, digits and "-")');
   if (!flags.host) {
@@ -164,7 +186,7 @@ function cmdAdd(ctx, flags, name) {
     port: flags.port === undefined ? null : numberIn(flags.port, 1, 65535, '--port'),
     key: flags.key ? path.resolve(flags.key) : defaultKey(ctx),
     node: matching(flags.node, REMOTE_COMMAND_RE, '--node') || 'node',
-    codex: flags.codex || 'codex',
+    agents: agentPaths(flags),
   };
   const known = loadHosts(ctx);
   const old = Object.prototype.hasOwnProperty.call(known, name) ? known[name] : null;
@@ -180,21 +202,25 @@ function cmdAdd(ctx, flags, name) {
   }
   let hello;
   try {
-    hello = call(host, { op: 'hello', codex: host.codex });
+    hello = call(host, { op: 'hello', agents: host.agents });
   } catch (err) {
     return explainAddFailure(host, name, err);
   }
-  if (!hello.git || !hello.codex) {
-    throw relayError('setup', `connected to ${hello.host}, but it cannot run ${hello.git ? host.codex : 'git'}. ${hello.git ? 'Pass its full path with --codex' : 'Install git there'}, then run this command again`);
+  const missing = Object.keys(host.agents).find((id) => !hello.agents.some((agent) => agent.id === id));
+  if (!hello.git || missing || !hello.agents.length) {
+    throw relayError('setup', `connected to ${hello.host}, but it cannot run ${hello.git ? host.agents[missing] || 'any agent' : 'git'}. ${hello.git ? 'Pass the full path with --agents <id>=<path>' : 'Install git there'}, then run this command again`);
   }
   saveHosts(ctx, { ...loadHosts(ctx), [name]: host });
   if (flags.json) {
     info(JSON.stringify({ name, ...host, hello }, null, 2));
   } else {
-    info(printable(`Added ${name}: ${hello.user}@${hello.host} (${hello.platform}), node ${hello.node}, ${hello.git}, ${hello.codex}`));
+    info(printable(`Added ${name}: ${hello.user}@${hello.host} (${hello.platform}), node ${hello.node}, ${hello.git}\nCan receive jobs: ${hello.agents.map((agent) => `${agent.id} (${agent.version})`).join(', ')}`));
   }
-  if (!hello.codexLoggedIn) {
-    warn(`codex on ${name} is not logged in. Run "codex login" there`);
+  for (const agent of hello.agents.filter((found) => found.loggedIn === false)) {
+    warn(`${agent.label} on ${name} is not logged in. Log in there before you send it a job`);
+  }
+  if (hello.sandboxProblem) {
+    warn(`every agent except Codex is refused on ${name}: ${hello.sandboxProblem}`);
   }
   if (hello.platform.startsWith('win32')) {
     warn('a Windows PC as the receiver has not been tested over SSH');
@@ -218,6 +244,10 @@ function explainAddFailure(host, name, err) {
   throw err;
 }
 
+function agentName(job) {
+  return job.agent || 'codex';
+}
+
 function storedJobs(ctx) {
   return listFiles(jobsDir(ctx), { recursive: false }).filter((f) => f.rel.endsWith('.json')).map((f) => readStored(f.abs, null));
 }
@@ -233,10 +263,10 @@ function cmdList(ctx, flags) {
     info('No relay PC yet. Add one with: agent-layers relay add <name> --host <user@address>');
     return 0;
   }
-  table(Object.entries(hosts).map(([name, h]) => [name, `${h.target}${h.port ? `:${h.port}` : ''}`, h.codex]), ['name', 'host', 'codex']);
+  table(Object.entries(hosts).map(([name, h]) => [name, `${h.target}${h.port ? `:${h.port}` : ''}`]), ['name', 'host']);
   if (jobs.length) {
     info('');
-    table(jobs.map((j) => [j.id, j.host, j.write ? 'write' : 'read-only', j.parent || '-', printable(j.title)]), ['job', 'pc', 'access', 'continues', 'prompt']);
+    table(jobs.map((j) => [j.id, j.host, agentName(j), j.write ? 'write' : 'read-only', j.parent || '-', printable(j.title)]), ['job', 'pc', 'agent', 'access', 'continues', 'prompt']);
   }
   return 0;
 }
@@ -345,6 +375,10 @@ async function cmdSend(ctx, flags, name, inline) {
   if (parent && parent.host !== name) {
     throw inputError(`job ${parent.id} ran on ${parent.host}, not on ${name}`);
   }
+  const agent = agentId(flags.agent || (parent ? agentName(parent) : 'codex'));
+  if (parent && agent !== agentName(parent)) {
+    throw inputError(`job ${parent.id} ran on ${agentName(parent)}, so only ${agentName(parent)} can continue it`);
+  }
   const prompt = await readPrompt(flags, inline);
   const id = newJobId();
   const where = flags.repo ? repositoryRequest(ctx, host, flags) : { dir: flags.dir };
@@ -354,7 +388,7 @@ async function cmdSend(ctx, flags, name, inline) {
   const base = parent ? parent.base : where.base || null;
   const file = jobFile(ctx, id);
   keepPrivate(ctx);
-  const job = { id, host: name, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString(), senderPid: process.pid };
+  const job = { id, host: name, agent, write: Boolean(flags.write), base, parent: parent ? parent.id : null, title: prompt.trim().split('\n')[0].slice(0, 60), sentAt: new Date().toISOString(), senderPid: process.pid };
   writeStored(file, job);
   const { senderPid, ...sent } = job;
   const noteSent = () => {
@@ -364,7 +398,7 @@ async function cmdSend(ctx, flags, name, inline) {
   };
   let started;
   try {
-    started = await startJob(host, { ...where, id, prompt, write: Boolean(flags.write), parent: parent?.id, model: flags.model, codex: host.codex, maxMinutes });
+    started = await startJob(host, { ...where, id, prompt, write: Boolean(flags.write), parent: parent?.id, model: flags.model, agent, tool: host.agents?.[agent] || (agent === 'codex' ? host.codex : undefined), maxMinutes });
   } catch (err) {
     if (MAY_HAVE_STARTED.has(err.code)) {
       noteSent();
@@ -433,16 +467,16 @@ async function waitAndPrint(ctx, host, job, flags) {
   if (flags.json) {
     info(JSON.stringify(view, null, 2));
   } else {
-    printView(view);
+    printView(view, RELAY_AGENTS[agentName(job)].label);
   }
   return { done: 0, running: 3 }[view.state] ?? 1;
 }
 
-function printView(view) {
+function printView(view, writer) {
   if (view.answer?.trim()) {
     info(printable(view.answer.trimEnd()));
   }
-  const notes = [`${view.answer?.trim() ? 'The text above was written by Codex on the other PC; check it before you rely on it.\n' : ''}Job ${view.id}: ${view.state}${view.seconds === undefined ? '' : ` in ${view.seconds}s`}${view.reason ? ` (${view.reason})` : ''}`];
+  const notes = [`${view.answer?.trim() ? `The text above was written by ${writer} on the other PC; check it before you rely on it.\n` : ''}Job ${view.id}: ${view.state}${view.seconds === undefined ? '' : ` in ${view.seconds}s`}${view.reason ? ` (${view.reason})` : ''}`];
   if (view.patchBytes) {
     notes.push(`Code changes: ${view.patchBytes} bytes. Review: agent-layers relay patch ${view.id}   Apply here: agent-layers relay patch ${view.id} --apply`);
   }

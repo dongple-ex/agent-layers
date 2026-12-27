@@ -1,3 +1,4 @@
+import { makerOfAgent } from './buddy.js';
 import { STATIONS, toolKind } from './rules.js';
 import { maskText } from './tool-row.js';
 
@@ -101,9 +102,10 @@ function relayView(item, now, isPrivate) {
     updatedAt: new Date(updatedAt).toISOString(),
     usage: { ...usageTotals([]), outputTokens: end?.outputTokens ?? null },
     lastTool: item.lastTool ? toolView(item.lastTool, isPrivate) : null,
-    actor: item.status === 'NOT WATCHED' ? null : { station: null, maker: 'codex', action },
+    actor: item.status === 'NOT WATCHED' ? null : { station: null, maker: makerOfAgent(job.agent || 'codex'), action },
     write: job.write,
     pc: isPrivate ? job.host : null,
+    agent: job.agent || 'codex',
     title: isPrivate ? maskText(job.title) : null,
     lastMessage: isPrivate && lastMessage ? lastMessage.text : null,
   };
