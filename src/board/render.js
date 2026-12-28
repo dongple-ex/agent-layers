@@ -1,5 +1,5 @@
 import { buddyLines } from './buddy.js';
-import { STATIONS } from './rules.js';
+import { RULES, STATIONS } from './rules.js';
 import { clock, duration, money, pad, wrapLine } from './text.js';
 
 const LOOK = {
@@ -107,7 +107,7 @@ export function laneBlock(lane, { width, selected, frame, buddy = false }) {
   return lines;
 }
 
-export function headerLines(summary, { now, isPrivate, tabs = null, tab = null }) {
+export function headerLines(summary, { now, isPrivate, hidden = 0, tabs = null, tab = null }) {
   const { usage } = summary;
   const lines = [[['agent-layers board', 'bold'], [`  ${isPrivate ? 'private: tool names and masked details are shown' : 'public: names, commands and paths are hidden'}`, isPrivate ? 'yellow' : 'dim'], [`  ${clock(new Date(now).toISOString())}`, 'dim']]];
   lines.push([
@@ -118,6 +118,9 @@ export function headerLines(summary, { now, isPrivate, tabs = null, tab = null }
     ['   failed ', 'dim'], [String(summary.failed), summary.failed > 0 ? 'red' : null],
     ['   cost ', 'dim'], [money(usage.costUsd), null], [` (${usage.costReported}/${usage.calls} calls report it)`, 'dim'],
   ]);
+  if (hidden > 0) {
+    lines.push([['hidden ', 'dim'], [String(hidden), null], [`  no update for ${RULES.hideAfterHours}h, add --all to show`, 'dim']]);
+  }
   if (tabs) {
     lines.push(tabs.flatMap((name) => [[` ${name} `, name === tab ? 'select' : null], [' ', null]]));
   }

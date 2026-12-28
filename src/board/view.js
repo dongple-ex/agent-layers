@@ -1,5 +1,5 @@
 import { makerOfAgent } from './buddy.js';
-import { STATIONS, toolKind } from './rules.js';
+import { RULES, STATIONS, toolKind } from './rules.js';
 import { maskText } from './tool-row.js';
 
 const MAX_ERROR = 400;
@@ -190,4 +190,18 @@ const LIVE_FIRST = ['PLANNING', 'RUNNING'];
 export function sortLanes(lanes) {
   const rank = (l) => (LIVE_FIRST.includes(l.status) ? 0 : 1);
   return [...lanes].sort((a, b) => rank(a) - rank(b) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+function isOld(lane, before) {
+  return !LIVE_FIRST.includes(lane.status) && lane.updatedAt !== null && Date.parse(lane.updatedAt) < before;
+}
+
+export function listView(source, { now, isPrivate, showAll = false }) {
+  const all = sortLanes(source.lanes(now).map((item) => laneView(item, { now, isPrivate })));
+  if (showAll) {
+    return { lanes: all, hidden: 0 };
+  }
+  const before = now - RULES.hideAfterHours * 3600000;
+  const lanes = all.filter((lane) => !isOld(lane, before));
+  return { lanes, hidden: all.length - lanes.length + source.countPastLimit(before) };
 }

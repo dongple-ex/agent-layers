@@ -470,6 +470,66 @@ test('the list keeps the selected run on a small screen', () => {
   }
 });
 
+const HOUR = 3600000;
+const BLOCKED = [...STORY, [30, 'run.released', {}, { status: 'BLOCKED', stopReason: 'role-blocked' }]];
+const OLD = '33333333-3333-4333-8333-333333333333';
+
+function writeRelay(ctx, id, sentAt, end = null) {
+  const dir = path.join(ctx.paths.stateDir, 'relay', 'jobs');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, host: 'HOST-NAME-X', write: false, title: 'GOAL-TEXT-X', sentAt: new Date(sentAt).toISOString() }));
+  const rows = [{ phase: 'accepted', at: sentAt }, ...(end === null ? [] : [{ phase: 'end', at: end, state: 'done', seconds: 5, outputTokens: 1 }])];
+  const file = path.join(dir, `${id}.progress.jsonl`);
+  fs.writeFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  return file;
+}
+
+function listAt(source, now, more = {}) {
+  source.poll(now);
+  const frame = listFrame(source, newUi(), { width: 100, height: 40, now, isPrivate: false, ...more });
+  return { ids: frame.ids, text: frame.lines.map((l) => l.map(([s]) => s).join('')).join('\n') };
+}
+
+test('a stopped run and an ended relay job leave the list 24 hours after their last update, and are counted', () => {
+  const ctx = context();
+  const relay = '20260102-030000-abcdef';
+  writeRun(ctx, OLD, eventsOf(BLOCKED));
+  writeRelay(ctx, relay, T0, T0 + 30000);
+  const source = createSource(ctx);
+  const before = listAt(source, T0 + 30000 + 24 * HOUR);
+  assert.deepEqual([...before.ids].sort(), [relay, OLD].sort());
+  assert.doesNotMatch(before.text, /hidden \d/);
+  const after = listAt(source, T0 + 30001 + 24 * HOUR);
+  assert.deepEqual(after.ids, []);
+  assert.match(after.text, /hidden 2 {2}no update for 24h, add --all to show/);
+  assert.match(after.text, /stopped 0/);
+  const all = listAt(source, T0 + 30001 + 24 * HOUR, { showAll: true });
+  assert.deepEqual([...all.ids].sort(), [relay, OLD].sort());
+  assert.doesNotMatch(all.text, /hidden \d/);
+});
+
+test('a run that still works stays in the list however old its last update is', () => {
+  const ctx = context();
+  writeRun(ctx, RUN, eventsOf(STORY));
+  writeRun(ctx, OLD, eventsOf(BLOCKED));
+  const { ids, text } = listAt(createSource(ctx), T0 + 48 * HOUR);
+  assert.deepEqual(ids, [RUN]);
+  assert.match(text, /hidden 1 /);
+});
+
+test('old records past the limit are counted as hidden, newer ones are not', () => {
+  const ctx = context();
+  const now = T0 + 48 * HOUR;
+  const touch = (file, at) => fs.utimesSync(file, new Date(at), new Date(at));
+  const ids = Array.from({ length: 4 }, (_, i) => OLD.replace(/^3/, String(i + 3)));
+  ids.forEach((id, i) => touch(writeRun(ctx, id, eventsOf(BLOCKED)), i === 1 ? now - HOUR : T0 + i));
+  touch(writeRun(ctx, RUN, eventsOf(STORY)), now);
+  ['20260102-030000-aaaaaa', '20260102-030001-bbbbbb'].forEach((id) => touch(writeRelay(ctx, id, T0, T0), T0));
+  const { ids: shown, text } = listAt(createSource(ctx, { limit: 1 }), now);
+  assert.deepEqual(shown, [RUN]);
+  assert.match(text, /hidden 5 /);
+});
+
 test('leaving the screen restores the terminal', async () => {
   const ctx = context();
   writeRun(ctx, RUN, eventsOf(STORY));
@@ -503,6 +563,26 @@ test('the command prints one view, finds a run by its first characters and rejec
   for (const args of [['9999', '--once'], ['--limit', '0'], ['--nope'], ['a', 'b'], ['9999', '--open'], ['--open', '--once'], ['--open', '--json']]) {
     assert.equal(board(ctx, args).status, 2, args.join(' '));
   }
+});
+
+test('the command hides old records unless --all, an ID or --json asks for them', () => {
+  const ctx = context();
+  const ids = Array.from({ length: 21 }, (_, i) => OLD.replace(/^33/, String(i + 10)));
+  ids.forEach((id) => writeRun(ctx, id, eventsOf(BLOCKED)));
+  const file = path.join(ctx.paths.stateDir, 'workflows', ids[0], 'events.jsonl');
+  const stored = fs.readFileSync(file, 'utf8');
+  for (const id of ids) {
+    fs.utimesSync(path.join(ctx.paths.stateDir, 'workflows', id, 'events.jsonl'), new Date(T0), new Date(T0));
+  }
+  const plain = board(ctx, ['--once']).stdout;
+  assert.match(plain, /hidden 21 /);
+  assert.doesNotMatch(plain, /BLOCKED/);
+  const count = (args) => board(ctx, args).stdout.match(/BLOCKED/g)?.length;
+  assert.equal(count(['--once', '--all']), 21);
+  assert.equal(count(['--once', '--all', '--limit', '3']), 3);
+  assert.equal(count([ids[0], '--once']), 1);
+  assert.equal(JSON.parse(board(ctx, ['--json']).stdout).lanes.length, 20);
+  assert.equal(fs.readFileSync(file, 'utf8'), stored);
 });
 
 const CLAUDE = (args, version = '2.1.357 (Claude Code)', command = 'claude') => ({ command, argLists: [args], version: async () => version });

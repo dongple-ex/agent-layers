@@ -5,9 +5,9 @@ import { detailHead, headerLines, laneBlock, timelineLines } from './render.js';
 import { runScreen } from './screen.js';
 import { createSource } from './source.js';
 import { paintLine } from './text.js';
-import { detailView, itemId, laneView, sortLanes, summaryView } from './view.js';
+import { detailView, itemId, listView, summaryView } from './view.js';
 
-const OPTIONS = new Set(['private', 'once', 'open', 'json', 'limit', 'worktree-root', 'home', 'source', 'quiet', 'q']);
+const OPTIONS = new Set(['private', 'all', 'once', 'open', 'json', 'limit', 'worktree-root', 'home', 'source', 'quiet', 'q']);
 const PLAIN_WIDTH = 100;
 
 function resolveRun(source, prefix) {
@@ -22,7 +22,7 @@ function resolveRun(source, prefix) {
 async function openBoard(ctx, flags, id) {
   const value = (name, v) => (v === undefined ? [] : [`--${name}`, v]);
   const folder = (name) => value(name, typeof flags[name] === 'string' ? path.resolve(flags[name]) : undefined);
-  const args = [...(id === null ? [] : [id]), ...(flags.private === true ? ['--private'] : []), ...value('limit', flags.limit === undefined ? undefined : String(Number(flags.limit))), ...folder('worktree-root'), ...folder('home')];
+  const args = [...(id === null ? [] : [id]), ...(flags.private === true ? ['--private'] : []), ...(flags.all === true ? ['--all'] : []), ...value('limit', flags.limit === undefined ? undefined : String(Number(flags.limit))), ...folder('worktree-root'), ...folder('home')];
   const manual = `run this in a terminal instead: ${boardCommandLine(args)}`;
   if (!canOpenWindow()) {
     error(`board --open works only on a local Windows desktop; ${manual}`);
@@ -52,8 +52,9 @@ export async function boardCommand(ctx, flags, positional) {
     error('--open cannot be used with --once or --json');
     return 2;
   }
-  const limit = flags.limit === undefined ? 20 : Number(flags.limit);
-  if (!Number.isSafeInteger(limit) || limit < 1) {
+  const showAll = flags.all === true;
+  const limit = flags.limit === undefined ? (showAll ? Infinity : 20) : Number(flags.limit);
+  if (flags.limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
     error('--limit must be a whole number of 1 or more');
     return 2;
   }
@@ -79,15 +80,14 @@ export async function boardCommand(ctx, flags, positional) {
   const color = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb' && process.stdout.getColorDepth();
   const now = Date.now();
   if (!flags.once && !flags.json && process.stdin.isTTY && process.stdout.isTTY) {
-    return runScreen(source, { isPrivate, open: id, color });
+    return runScreen(source, { isPrivate, showAll, open: id, color });
   }
-  const items = source.lanes(now);
-  const item = id === null ? null : items.find((i) => itemId(i) === id);
+  const item = id === null ? null : source.lanes(now).find((i) => itemId(i) === id);
   if (id !== null && !item) {
     error(`run ${id} has no readable events`);
     return 1;
   }
-  const lanes = sortLanes(items.map((i) => laneView(i, { now, isPrivate })));
+  const { lanes, hidden } = listView(source, { now, isPrivate, showAll: showAll || flags.json === true });
   if (flags.json) {
     info(JSON.stringify(item ? detailView(item, source.timeline(id), { now, isPrivate }) : { summary: summaryView(lanes), lanes }, null, 2));
     return 0;
@@ -98,7 +98,7 @@ export async function boardCommand(ctx, flags, positional) {
     const detail = detailView(item, source.timeline(id), { now, isPrivate });
     lines = [...detailHead(detail, { width, frame: 0, buddy: color >= 8 }), ...timelineLines(detail)];
   } else {
-    lines = [...headerLines(summaryView(lanes), { now, isPrivate }), ...lanes.flatMap((lane) => laneBlock(lane, { width, selected: false, frame: 0 }))];
+    lines = [...headerLines(summaryView(lanes), { now, isPrivate, hidden }), ...lanes.flatMap((lane) => laneBlock(lane, { width, selected: false, frame: 0 }))];
     if (lanes.length === 0) {
       lines.push([['no workflow runs or relay jobs here', 'dim']]);
     }

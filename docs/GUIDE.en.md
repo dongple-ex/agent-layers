@@ -594,6 +594,7 @@ The comments in the example file explain `setup`, `baseline`, `inputs` and `fail
 ```sh
 agent-layers board
 agent-layers board <run-id> --private
+agent-layers board --all
 agent-layers board --once
 agent-layers board <run-id> --open
 ```
@@ -603,7 +604,9 @@ agent-layers board <run-id> --open
 - Up and down select a run, and Enter opens its details with the tool calls. Left and right change the tab, Esc goes back and `q` quits.
 - By default only the maker of the AI and the kind of each tool, its result and its time are shown. `--private` adds tool names, commands and file names with secret-looking parts masked, and the last error. Masking does not promise to catch every secret, so leave it off when you share the screen.
 - `--open` shows the board in a new terminal window. It works only on Windows; elsewhere it prints the command to run yourself. `workflow run` and `resume` print these commands before they ask to start.
-- `--once` prints one view and exits, and `--json` prints the same as JSON. The latest 20 runs are shown; change that with `--limit <n>`.
+- Workflow runs and relay jobs without an update for 24 hours are left out of the list, and `hidden` at the top shows how many. The other totals at the top, such as `stopped` and `cost`, leave them out too. Those that are running or being planned always stay. Nothing is deleted: `--all` shows them all, and `board <run-id>` opens one directly.
+- `--once` prints one view and exits. `--json` prints JSON and does not hide old records.
+- The board reads the latest 20 workflow runs and the latest 20 relay jobs. Change that with `--limit <n>`; with `--all` alone there is no limit.
 - `no tool records` means the call used no tools or they were not recorded; the board cannot tell which.
 - `no-result` on a tool means it has no end record, for example because it was refused. It appears once the other tools of the same AI response are done.
 - The first time a policy uses `worktreeRoot`, add `--worktree-root <dir>` to see planning in that folder.

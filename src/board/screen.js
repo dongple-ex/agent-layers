@@ -1,6 +1,6 @@
 import { detailHead, footerLine, headerLines, laneBlock, timelineLines } from './render.js';
 import { paintLine } from './text.js';
-import { detailView, itemId, laneView, sortLanes, summaryView, TABS } from './view.js';
+import { detailView, itemId, listView, summaryView, TABS } from './view.js';
 
 const TICK_MS = 500;
 const LIST_BUDDY_HEIGHT = 24;
@@ -51,12 +51,12 @@ export function pressKey(ui, key, { ids, page, timelineLength }) {
   return true;
 }
 
-export function listFrame(source, ui, { width, height, now, isPrivate, buddy = false }) {
-  const all = sortLanes(source.lanes(now).map((item) => laneView(item, { now, isPrivate })));
+export function listFrame(source, ui, { width, height, now, isPrivate, showAll = false, buddy = false }) {
+  const { lanes: all, hidden } = listView(source, { now, isPrivate, showAll });
   const lanes = all.filter(TABS[ui.tab]);
   const ids = lanes.map((l) => l.id);
   const selected = ids.includes(ui.selected) ? ui.selected : ids[0];
-  const head = headerLines(summaryView(all), { now, isPrivate, tabs: TAB_NAMES, tab: ui.tab });
+  const head = headerLines(summaryView(all), { now, isPrivate, hidden, tabs: TAB_NAMES, tab: ui.tab });
   const blocks = lanes.map((lane) => laneBlock(lane, { width, selected: lane.id === selected, frame: ui.frame, buddy: buddy && height >= LIST_BUDDY_HEIGHT }));
   const room = Math.max(1, height - head.length - 1);
   const index = Math.max(0, ids.indexOf(selected));
@@ -76,12 +76,12 @@ export function listFrame(source, ui, { width, height, now, isPrivate, buddy = f
   return { lines: [...head, ...body, footerLine('up/down select   enter details   left/right tab   q quit')], ids, page: room, timelineLength: 0 };
 }
 
-export function detailFrame(source, ui, { width, height, now, isPrivate, buddy = false }) {
+export function detailFrame(source, ui, { width, height, now, isPrivate, showAll = false, buddy = false }) {
   const item = source.lanes(now).find((i) => itemId(i) === ui.open);
   if (!item) {
     ui.open = null;
     ui.scroll = null;
-    return listFrame(source, ui, { width, height, now, isPrivate, buddy });
+    return listFrame(source, ui, { width, height, now, isPrivate, showAll, buddy });
   }
   const detail = detailView(item, source.timeline(ui.open), { now, isPrivate });
   const head = detailHead(detail, { width, frame: ui.frame, buddy: buddy && height >= DETAIL_BUDDY_HEIGHT });
@@ -97,7 +97,7 @@ export function detailFrame(source, ui, { width, height, now, isPrivate, buddy =
   return { lines: [...head, ...body, footerLine(`${place}   up/down scroll   esc back   q quit`)], ids: [ui.open], page: room, timelineLength: timeline.length };
 }
 
-export function runScreen(source, { isPrivate, open, color, input = process.stdin, output = process.stdout }) {
+export function runScreen(source, { isPrivate, showAll = false, open, color, input = process.stdin, output = process.stdout }) {
   const ui = newUi(open);
   let shown = { ids: [], page: 1, timelineLength: 0 };
   return new Promise((resolve, reject) => {
@@ -134,7 +134,7 @@ export function runScreen(source, { isPrivate, open, color, input = process.stdi
     const draw = guard(() => {
       const width = Math.max(20, (output.columns || 80) - 1);
       const height = Math.max(8, output.rows || 24);
-      const size = { width, height, now: Date.now(), isPrivate, buddy: color >= 8 };
+      const size = { width, height, now: Date.now(), isPrivate, showAll, buddy: color >= 8 };
       shown = ui.open === null ? listFrame(source, ui, size) : detailFrame(source, ui, size);
       output.write(`\u001b[H${shown.lines.slice(0, height).map((l) => `${paintLine(l, width, color)}\u001b[K`).join('\r\n')}\u001b[J`);
     });

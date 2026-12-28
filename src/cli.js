@@ -1356,9 +1356,10 @@ Workflow (preview: runs the AI CLI named in the policy file; stop a run with Ctr
   workflow validate <run-id> [--json]  check a stored run's plan, policy and records
   workflow status <run-id> [--json]    show step states, attempts and budget use
   workflow report <run-id> [--json]    show check results, artifacts and remaining steps
-  board [run-id] [--private] [--once | --open] [--json] [--limit <n>] [--worktree-root <dir>]
+  board [run-id] [--private] [--all] [--once | --open] [--json] [--limit <n>] [--worktree-root <dir>]
                                        watch workflow runs and relay jobs in this terminal; names, commands and paths stay hidden
-                                       without --private; --once prints one view and exits;
+                                       without --private; --all also shows records without an update for 24 hours;
+                                       --once prints one view and exits;
                                        --open shows it in a new window (Windows)
 
 Relay (preview: hand a prompt to an AI agent on another PC over SSH and get the answer back; no git push or pull)

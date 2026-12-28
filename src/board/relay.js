@@ -36,6 +36,7 @@ function applyRow(log, row) {
 export function createRelaySource(ctx, { limit }) {
   const dir = path.join(ctx.paths.stateDir, 'relay', 'jobs');
   const entries = new Map();
+  let pastLimit = [];
 
   function ids() {
     try {
@@ -62,6 +63,7 @@ export function createRelaySource(ctx, { limit }) {
   function discover(wanted) {
     const all = ids();
     const keep = new Set([...all.slice(0, limit), ...all.filter((id) => id === wanted)]);
+    pastLimit = all.filter((id) => !keep.has(id) && fs.existsSync(path.join(dir, `${id}.json`))).map((id) => fs.statSync(path.join(dir, `${id}${PROGRESS}`), { throwIfNoEntry: false })?.mtimeMs).filter((at) => at !== undefined);
     for (const id of entries.keys()) {
       if (!keep.has(id)) {
         entries.delete(id);
@@ -123,6 +125,7 @@ export function createRelaySource(ctx, { limit }) {
     discover,
     poll,
     items,
+    pastLimit: () => pastLimit,
     timeline(id) {
       const entry = entries.get(id);
       return entry ? { calls: [], source: 'relay', damaged: entry.log.damaged, outside: toolsOf(entry), messages: entry.log.messages } : null;

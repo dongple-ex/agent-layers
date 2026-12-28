@@ -60,6 +60,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
   let discoveredAt = -Infinity;
   let wanted = null;
   let sessionFolders = null;
+  let pastLimit = [];
 
   function openRun(id) {
     const dir = path.join(runsDir, id);
@@ -109,6 +110,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
     if (wanted !== null && recent.some((r) => r.id === wanted)) {
       keep.add(wanted);
     }
+    pastLimit = recent.filter((r) => !keep.has(r.id)).map((r) => r.stat.mtimeMs);
     for (const id of entries.keys()) {
       if (!keep.has(id)) {
         entries.delete(id);
@@ -297,6 +299,7 @@ export function createSource(ctx, { limit = 20, worktreeRoots = [] } = {}) {
   return {
     poll,
     lanes,
+    countPastLimit: (before) => [...pastLimit, ...relays.pastLimit()].filter((at) => at < before).length,
     timeline,
     want(id) {
       wanted = id;

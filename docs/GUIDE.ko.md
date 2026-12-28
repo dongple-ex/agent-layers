@@ -594,6 +594,7 @@ agent-layers workflow report <run-id>
 ```sh
 agent-layers board
 agent-layers board <run-id> --private
+agent-layers board --all
 agent-layers board --once
 agent-layers board <run-id> --open
 ```
@@ -603,7 +604,9 @@ agent-layers board <run-id> --open
 - 위·아래 키로 실행을 고르고, Enter로 도구 호출까지 나오는 상세 화면을 엽니다. 왼쪽·오른쪽 키는 탭을 바꾸고, Esc는 돌아가고, `q`는 끝냅니다.
 - 기본 화면에는 AI의 회사와 도구 종류, 성공 여부, 시간만 나옵니다. `--private`을 붙이면 도구 이름과, 비밀값처럼 보이는 부분을 가린 명령·파일 이름, 마지막 오류가 나옵니다. 모든 비밀값을 가린다고 보장하지 않으므로 화면을 공유할 때는 붙이지 않습니다.
 - `--open`은 새 터미널 창에 화면을 엽니다. Windows에서만 되며, 다른 환경에서는 직접 실행할 명령을 알려 줍니다. `workflow run`과 `resume`은 시작을 확인하기 전에 이 명령들을 출력합니다.
-- `--once`는 한 번 출력하고 끝내고, `--json`은 같은 내용을 JSON으로 출력합니다. 최근 실행 20건을 보여 주며 `--limit <n>`으로 바꿉니다.
+- 24시간 넘게 갱신되지 않은 workflow 실행과 relay 작업은 목록에서 숨기고, 숨긴 건수를 위쪽에 `hidden`으로 보여 줍니다. 숨긴 기록은 위쪽의 `stopped`, `cost` 같은 집계에도 들어가지 않습니다. 실행 중이거나 계획 중인 것은 숨기지 않습니다. 숨기기만 하고 기록은 지우지 않으므로, `--all`을 붙이면 모두 보이고 `board <run-id>`로 바로 열 수도 있습니다.
+- `--once`는 한 번 출력하고 끝냅니다. `--json`은 JSON으로 출력하며, 오래된 기록도 숨기지 않습니다.
+- workflow 실행과 relay 작업을 각각 최근 20건까지 읽습니다. `--limit <n>`으로 바꾸고, `--all`만 붙이면 제한이 없습니다.
 - `no tool records`는 도구를 쓰지 않았거나 기록이 없다는 뜻입니다. 둘은 구분되지 않습니다.
 - 도구에 붙는 `no-result`는 거부된 도구처럼 끝난 기록이 없다는 뜻입니다. 같은 AI 응답에서 함께 부른 도구가 모두 끝나면 나옵니다.
 - 정책에 `worktreeRoot`를 처음 쓸 때는 `--worktree-root <폴더>`를 붙여야 그 폴더의 계획 중 상태가 보입니다.
