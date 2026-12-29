@@ -1,6 +1,6 @@
 import { buddyLines } from './buddy.js';
 import { RULES, STATIONS } from './rules.js';
-import { clock, duration, money, pad, wrapLine } from './text.js';
+import { clock, dayClock, duration, money, pad, wrapLine } from './text.js';
 
 const LOOK = {
   waiting: { word: 'waiting', style: 'dim', bulb: ' \u2810\u2812\u2802', mini: '\u2812' },
@@ -67,11 +67,11 @@ function headLine(lane, selected, isShort) {
   const statusStyle = STATUS_STYLE[lane.status] || 'red';
   const segments = [[selected ? '> ' : '  ', 'cyan'], [lane.kind === 'relay' ? lane.id : lane.id.slice(0, 8), selected ? 'bold' : null], ['  ', null], [pad(lane.status, 12), statusStyle]];
   if (lane.kind === 'relay') {
-    segments.push([` relay to ${lane.agent} on ${lane.pc || 'another PC'}${lane.write ? ', may edit' : ''} `, 'cyan']);
+    segments.push([` relay to ${lane.agent}${lane.pc ? ` on ${lane.pc}` : ''}${lane.write ? ', may edit' : ''} `, 'cyan']);
   } else if (isShort) {
     segments.push(...STATIONS.flatMap((name) => [[LOOK[lane.stations[name].state].mini, LOOK[lane.stations[name].state].style], [' ', null]]));
   }
-  segments.push([` ${pad(duration(lane.totalMs || null), 7)}`, null]);
+  segments.push([` ${dayClock(lane.createdAt)} `, 'dim'], [` ${pad(duration(lane.totalMs || null), 7)}`, null]);
   if (lane.reason) {
     segments.push([`  ${lane.reason}`, 'red']);
   }

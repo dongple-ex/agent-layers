@@ -112,6 +112,15 @@ export function clock(iso) {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
+export function dayClock(iso) {
+  if (!iso) {
+    return '--:--'.padStart(11);
+  }
+  const d = new Date(iso);
+  const [month, day, hour, minute] = [d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, '0'));
+  return `${month}-${day} ${hour}:${minute}`;
+}
+
 export function money(usd) {
   return usd === null ? '-' : `$${usd.toFixed(2)}`;
 }

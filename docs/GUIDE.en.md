@@ -600,6 +600,7 @@ agent-layers board <run-id> --open
 ```
 
 - The stations are plan, prepare, code, check, review and audit. Each shows its state, the time spent and how often it was done again (`loop`).
+- The time next to the state, such as `12-29 14:47`, is when the workflow run was started or the relay job was sent, and the time spent follows it. It is in the time zone of the PC that shows the board. The time inside a relay job number is UTC, so it differs.
 - A small character stands at the current station of the selected run and shows what it is doing. Its shape and color follow the maker of the model in the policy (Claude, Codex, Grok, Gemini); `Checkbot` stands for setup and checks, which use no AI. While a plan is being made it is `AI` until the first tool record, because the policy cannot be read yet. What it does with tools is shown only with the tool records below. It needs a terminal with 256 colors, 70 columns and 24 rows (30 rows in the details).
 - Up and down select a run, and Enter opens its details with the tool calls. Left and right change the tab, Esc goes back and `q` quits.
 - By default only the maker of the AI and the kind of each tool, its result and its time are shown. `--private` adds tool names, commands and file names with secret-looking parts masked, and the last error. Masking does not promise to catch every secret, so leave it off when you share the screen.

@@ -16,7 +16,7 @@ import { listFrame, newUi, pressKey, runScreen } from '../src/board/screen.js';
 import { createSource, toolLogDir } from '../src/board/source.js';
 import { newTail, readNewLines } from '../src/board/tail.js';
 import { hookRow, maskText } from '../src/board/tool-row.js';
-import { paintLine, textWidth, wrapLine } from '../src/board/text.js';
+import { dayClock, paintLine, textWidth, wrapLine } from '../src/board/text.js';
 import { laneBlock } from '../src/board/render.js';
 import { attachTools, newToolLog, pickPlanLog } from '../src/board/tools.js';
 import { detailView, laneView } from '../src/board/view.js';
@@ -506,6 +506,37 @@ test('a stopped run and an ended relay job leave the list 24 hours after their l
   const all = listAt(source, T0 + 30001 + 24 * HOUR, { showAll: true });
   assert.deepEqual([...all.ids].sort(), [relay, OLD].sort());
   assert.doesNotMatch(all.text, /hidden \d/);
+});
+
+test('each run and relay job shows when it was started or sent, in the time of this PC', () => {
+  const ctx = context();
+  const two = (n) => String(n).padStart(2, '0');
+  const local = (ms) => {
+    const d = new Date(ms);
+    return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+  };
+  const sentAt = T0 - 5 * HOUR;
+  const relay = '20260101-220000-abcdef';
+  writeRun(ctx, OLD, eventsOf(BLOCKED));
+  writeRelay(ctx, relay, sentAt, T0 + 30000);
+  const source = createSource(ctx);
+  for (const isPrivate of [false, true]) {
+    const lines = listAt(source, T0 + 60000, { isPrivate }).text.split('\n');
+    for (const [id, at] of [[OLD.slice(0, 8), T0], [relay, sentAt]]) {
+      const line = lines.find((l) => l.includes(id));
+      assert.ok(line.includes(` ${local(at)} `), line);
+    }
+  }
+  assert.ok(board(ctx, [relay, '--once']).stdout.includes(` ${local(sentAt)} `));
+  assert.equal(dayClock(null).length, local(T0).length);
+});
+
+test('at 80 columns a relay line keeps its time and duration on one line', () => {
+  const job = { host: 'HOST-NAME-X', agent: 'claude', write: false };
+  const lane = laneView({ kind: 'relay', id: '20260102-030000-abcdef', status: 'SUCCEEDED', reason: null, startedAt: T0, seenAt: T0, end: { at: T0, seconds: 754 }, alerts: [], lastTool: null, openTool: null, lastMessage: null, job }, { now: T0 });
+  const lines = laneBlock(lane, { width: 79, selected: false, frame: 0 }).map((l) => paintLine(l, 79, false));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.ok(lines[0].includes(`relay to claude  ${dayClock(lane.createdAt)}  12m34s`), lines[0]);
 });
 
 test('a run that still works stays in the list however old its last update is', () => {
