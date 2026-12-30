@@ -23,6 +23,7 @@ required checks and records every result. When the approved calls or time run ou
 and waits until you approve more. See [Workflow (preview)](#workflow-preview).
 
 Zero dependencies. Node.js 18.17+. Windows, macOS, Linux, WSL.
+Published on npm as [agent-layers](https://www.npmjs.com/package/agent-layers).
 
 New here? Start with the [beginner's guide](docs/GUIDE.en.md).
 

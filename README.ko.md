@@ -12,7 +12,7 @@
 
 workflow에서 agent-layers는 계획을 관리하고, 단계마다 배정된 AI CLI를 실행하고, 필수 검사와 결과 기록을 맡습니다. 승인한 호출 횟수나 시간을 다 쓰면 실행을 멈추고, 사용자가 더 승인할 때까지 기다립니다. 자세한 내용은 [workflow (preview)](#workflow-preview) 절에 있습니다.
 
-외부 의존성은 없고 Node.js 18.17 이상에서 동작합니다. Windows, macOS, Linux, WSL을 지원합니다.
+외부 의존성은 없고 Node.js 18.17 이상에서 동작합니다. Windows, macOS, Linux, WSL을 지원합니다. npm에 [agent-layers](https://www.npmjs.com/package/agent-layers) 패키지로 공개되어 있습니다.
 
 [처음 쓰는 사람을 위한 agent-layers 가이드](docs/GUIDE.ko.md)부터 읽으십시오. 설치부터 매일 쓰는 방법까지 순서대로 정리되어 있습니다.
 
